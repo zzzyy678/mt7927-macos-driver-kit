@@ -9,6 +9,13 @@
 5. Confirm no generated outputs, credentials, personal paths, or private network identifiers are present.
 6. Commit the release changes.
 
+## Before changing repository visibility
+
+- Require the `validate` CI check on `main`.
+- Enable private vulnerability reporting and secret scanning when the repository plan supports them.
+- Review GitHub Actions and dependency permissions.
+- Confirm the repository remains source-only and contains no unreviewed binary blobs.
+
 ## Tag
 
 ```sh
