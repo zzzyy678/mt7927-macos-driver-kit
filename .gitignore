@@ -1,0 +1,27 @@
+
+.DS_Store
+**/.DS_Store
+**/__pycache__/
+**/*.pyc
+**/.git/
+.venv/
+dist/
+DerivedData/
+*.xcuserstate
+
+wifi/core/out/
+wifi/native/integrated/out/
+bluetooth/mtbt-0.2.5-source/out/
+bluetooth/mtbt-rx-candidate-source/out/
+
+*.dSYM/
+*.tmp
+*.log
+
+# Reconstructed by tools/restore-vendor-blobs.sh
+/wifi/core/firmware/WIFI_RAM_CODE_MT6639_2_1.bin
+/wifi/core/firmware/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin
+/bluetooth/mtbt-0.2.5-source/firmware/BT_RAM_CODE_MT6639_2_1_hdr.bin
+/bluetooth/mtbt-0.2.5-source/firmware/BT_RAM_CODE_MT7925_1_1_hdr.bin
+/bluetooth/mtbt-rx-candidate-source/firmware/BT_RAM_CODE_MT6639_2_1_hdr.bin
+/bluetooth/mtbt-rx-candidate-source/firmware/BT_RAM_CODE_MT7925_1_1_hdr.bin

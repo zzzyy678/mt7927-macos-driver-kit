@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a reproducible build, load, association, or runtime failure.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Remove passwords, serial numbers, personal hostnames, MAC addresses, and private IP addresses before submitting.
+  - type: input
+    id: commit
+    attributes:
+      label: Source commit
+      placeholder: Full or short Git commit
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware
+      placeholder: Mac/motherboard model and MT7927/MT6639 identifiers
+    validations:
+      required: true
+  - type: input
+    id: software
+    attributes:
+      label: Software environment
+      placeholder: macOS build, Xcode/SDK, OpenCore version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed credentials, serial numbers, and personal network identifiers.
+          required: true
