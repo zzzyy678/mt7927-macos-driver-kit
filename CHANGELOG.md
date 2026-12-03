@@ -2,7 +2,7 @@
 
 All notable repository-level changes are recorded here. Component versions are listed separately because the Wi-Fi and Bluetooth trees have independent histories.
 
-## 0.1.0 - 2026-12-03
+## 0.1.0 - 2026-12-04
 
 - Prepared the source archive for public release.
 - Added repository licensing, contribution, security, support, and compatibility documentation.
