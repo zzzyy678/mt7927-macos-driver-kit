@@ -782,7 +782,8 @@ void MtkWlanNativeIf::tick(OSObject *owner, IOTimerEventSource *) {
         absolutetime_to_nanoseconds(longest, &maxNs);
         char stats[220];
         snprintf(stats, sizeof(stats), "ready %u signaled %u event %u tick %u refills %u total_us %llu max_us %llu",
-                 ready, signals, wake, tick, fills, totalNs / 1000, maxNs / 1000);
+                 ready, signals, wake, tick, fills,
+                 (unsigned long long)(totalNs / 1000), (unsigned long long)(maxNs / 1000));
         i->setProperty("MtkNativeTxWake", stats);
     }
     i->dpTimer->setTimeoutMS(i->dpEnabled ? kTickMs : 10);
