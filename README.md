@@ -2,8 +2,9 @@
 
 [![Source validation](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
 [![License: ISC with component exceptions](https://img.shields.io/badge/license-ISC%20with%20exceptions-blue.svg)](NOTICE.md)
+[![Wi-Fi 7 EHT verified](https://img.shields.io/badge/Wi--Fi%207-EHT%20verified-brightgreen.svg)](docs/CAPABILITIES.md)
 
-A source-first collection of reproducible macOS kernel driver components for MediaTek MT7927 Wi-Fi and MT6639 Bluetooth devices. The repository is intended for OpenCore-based development, testing, and hardware bring-up work.
+Reproducible macOS kernel driver components for MediaTek MT7927 Wi-Fi 7 and MT6639 Bluetooth devices. The verified Wi-Fi configuration includes cold-boot EHT association with macOS reporting the active link as `802.11be`.
 
 This is an independent community project. It is not affiliated with or supported by Apple or MediaTek. Kernel extensions can prevent a system from booting, so review the source, maintain an offline recovery path, and test on non-critical hardware.
 
@@ -18,6 +19,22 @@ This is an independent community project. It is not affiliated with or supported
 | `bluetooth/mt6639-hci-order` | Offline HCI command-order adapter and tests | development |
 
 The Wi-Fi pair has been validated on a macOS Tahoe x86_64 development system, including cold-boot EHT association with macOS reporting the link as 802.11be. The Bluetooth receiver candidate has passed its offline regression suite; its runtime USB transport integration remains experimental.
+
+## Verified wireless capabilities
+
+| Capability | Verified result |
+|---|---|
+| Wi-Fi generation | EHT/802.11be |
+| System reporting | macOS reports the active link as `802.11be` |
+| Association | Successful automatic association after a cold boot |
+| Channel width | 20, 40, 80, and 160 MHz paths implemented, with 80 MHz and 160 MHz hardware evidence |
+| Spatial streams | 2x2 MIMO |
+| Security | WPA2-PSK and WPA3-SAE with PMF |
+| Wi-Fi bands | 5 GHz and 6 GHz verified; 2.4 GHz implemented but not release-qualified across all targets |
+| Data path | Bidirectional TCP data transfer and reconnect handling |
+| Bluetooth | MT6639/MT7925 firmware loading and handoff to the macOS Bluetooth stack |
+
+EHT support does not imply every Wi-Fi 7 optional feature. The verified EHT path is limited to the profiles and widths supported by this driver.
 
 ## Verified Wi-Fi identities
 
@@ -68,12 +85,12 @@ The hosted CI workflow validates the source and offline test suites. Hardware bu
 
 ## Capability status
 
-The project distinguishes code that is present, features demonstrated on hardware, experiments that require opt-in, and interfaces that deliberately return `kIOReturnUnsupported`.
+The project distinguishes hardware-verified functions, incomplete extensions, and unsupported optional features.
 
-- Implemented and hardware-tested: MT7927 infrastructure Wi-Fi, scanning, association, reconnect, 20/40/80/160 MHz, WPA2-PSK, WPA3-SAE with PMF, EHT/802.11be association, and the MT6639 firmware loader.
-- Implemented but not release-qualified across all targets: 2.4 GHz operation and OWE.
-- Experimental and opt-in: AWDL/AirDrop interface discovery and radio-window plumbing. The AWDL data queue remains host-only and has no radio TX/RX path.
-- Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and the optional macOS offload or diagnostics APIs listed in the capability matrix.
+- Verified: MT7927 infrastructure networking, scanning, EHT association, reconnect, WPA2-PSK, WPA3-SAE with PMF, and system `802.11be` reporting.
+- Implemented but not fully qualified: 2.4 GHz operation and OWE.
+- Experimental: AWDL/AirDrop interface and discovery plumbing. AWDL radio packet TX/RX is not implemented.
+- Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and optional diagnostics or offload APIs.
 
 See [docs/CAPABILITIES.md](docs/CAPABILITIES.md) for the complete declaration.
 
