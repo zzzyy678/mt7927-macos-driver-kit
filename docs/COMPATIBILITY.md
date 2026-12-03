@@ -16,6 +16,7 @@
 |---|---|
 | Wi-Fi core build | verified |
 | Wi-Fi native build | verified |
+| EHT/802.11be cold-boot association | verified, macOS reports 802.11be |
 | Bluetooth loader build | verified |
 | Bluetooth receive candidate offline tests | verified |
 | Bluetooth runtime HCI-order integration | experimental |

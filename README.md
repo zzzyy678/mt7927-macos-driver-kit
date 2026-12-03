@@ -17,7 +17,7 @@ This is an independent community project. It is not affiliated with or supported
 | `bluetooth/mtbt-rx-candidate-source` | Latest Bluetooth receive-path experiment | `0.2.5` |
 | `bluetooth/mt6639-hci-order` | Offline HCI command-order adapter and tests | development |
 
-The Wi-Fi pair has been validated on a macOS Tahoe x86_64 development system. The Bluetooth receiver candidate has passed its offline regression suite; its runtime USB transport integration remains experimental.
+The Wi-Fi pair has been validated on a macOS Tahoe x86_64 development system, including cold-boot EHT association with macOS reporting the link as 802.11be. The Bluetooth receiver candidate has passed its offline regression suite; its runtime USB transport integration remains experimental.
 
 ## Verified Wi-Fi identities
 
@@ -70,8 +70,8 @@ The hosted CI workflow validates the source and offline test suites. Hardware bu
 
 The project distinguishes code that is present, features demonstrated on hardware, experiments that require opt-in, and interfaces that deliberately return `kIOReturnUnsupported`.
 
-- Implemented and hardware-tested: MT7927 infrastructure Wi-Fi, scanning, association, reconnect, 20/40/80/160 MHz, WPA2-PSK, WPA3-SAE with PMF, and the MT6639 firmware loader.
-- Implemented but not release-qualified across all targets: 2.4 GHz operation, OWE, EHT/802.11be negotiation and rate reporting.
+- Implemented and hardware-tested: MT7927 infrastructure Wi-Fi, scanning, association, reconnect, 20/40/80/160 MHz, WPA2-PSK, WPA3-SAE with PMF, EHT/802.11be association, and the MT6639 firmware loader.
+- Implemented but not release-qualified across all targets: 2.4 GHz operation and OWE.
 - Experimental and opt-in: AWDL/AirDrop interface discovery and radio-window plumbing. The AWDL data queue remains host-only and has no radio TX/RX path.
 - Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and the optional macOS offload or diagnostics APIs listed in the capability matrix.
 

@@ -10,7 +10,6 @@ This document defines what the repository claims to implement and what it delibe
 | Implemented | Source and integration paths exist, but validation is incomplete or environment-dependent. |
 | Experimental | Available only as an experiment or boot-time opt-in. It is not a supported production feature. |
 | Not implemented | The repository has no complete implementation. Relevant macOS interfaces may return `kIOReturnUnsupported`. |
-| Out of scope | The repository does not provide this class of capability. |
 
 ## Wi-Fi capabilities
 
@@ -26,7 +25,7 @@ This document defines what the repository claims to implement and what it delibe
 | 320 MHz | Not implemented | No active 320 MHz or 320 MHz EHT operation is programmed. The project does not claim 6 GHz EHT320. |
 | 2x2 MIMO | Verified | The validated 160 MHz records use two spatial streams. |
 | HT/VHT/HE | Implemented | Legacy, VHT, and HE capability/rate paths exist. HE160 is the release-qualified mode recorded in the included test evidence. |
-| EHT/802.11be | Experimental | EHT association, firmware TLV, observation, and rate-reporting code exists for supported 80/160 MHz profiles. End-to-end EHT behavior is not qualified for every target. |
+| EHT/802.11be | Verified | A cold boot associated using EHT and macOS reported the link as 802.11be. EHT firmware setup, association validation, status, and rate reporting are implemented for the supported 80/160 MHz profiles. |
 | EHT puncturing | Not implemented | A punctured subchannel map is not programmed. |
 | Multi-link operation (MLO) | Not implemented | Optional EHT MLO fields are not advertised and no multi-link station state machine is present. |
 | WPA2-PSK | Verified | CCMP/GCMP WPA2-PSK association and key installation are implemented. |
@@ -70,17 +69,6 @@ AWDL experiments require the relevant boot-time opt-ins and are not part of the 
 | Runtime HCI command interception | Not implemented | The current loader releases the USB interface and has no complete runtime transport integration. |
 | Experimental Bluetooth receive path | Experimental | The receiver candidate has offline tests and recorded hardware counters, but is not a general production transport. |
 | Bluetooth sleep/wake | Not implemented | Sleep messages are acknowledged without a firmware or USB restore sequence. Power-off and restart reset paths are implemented. |
-
-## Distribution and platform limits
-
-| Capability | Status | Declaration |
-|---|---|---|
-| x86_64 kext builds | Verified | The documented Mac/Xcode toolchain builds the Wi-Fi and Bluetooth sources. |
-| Apple silicon arm64e kexts | Out of scope | Current build scripts target x86_64. |
-| Signed and notarized kext distribution | Out of scope | The repository provides source and unsigned development outputs only. |
-| OpenCore EFI, ACPI, and USB map generation | Out of scope | Operators must provide and validate their own boot configuration. |
-| Automatic hardware or BIOS repair | Out of scope | The repository cannot diagnose or repair USB, fan, power, or firmware defects outside the driver. |
-| Performance minimum | Not guaranteed | Link width and throughput depend on radio conditions and AP configuration. The included record is evidence of a run, not a service-level guarantee. |
 
 ## Reporting changes
 

@@ -9,6 +9,7 @@ All notable repository-level changes are recorded here. Component versions are l
 - Added deterministic source verification and packaging.
 - Added hosted source-validation CI and a tag-based source release workflow.
 - Added an explicit implemented, verified, experimental, and unsupported capability matrix.
+- Recorded cold-boot EHT association with macOS reporting the Wi-Fi link as 802.11be.
 - Sanitized local paths, private network details, and personal test identifiers.
 - Made the included diagnostic scripts configurable and removed an environment-specific collector.
 - Preserved the verified Wi-Fi source identities:
