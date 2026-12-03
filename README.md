@@ -66,13 +66,24 @@ make package
 
 The hosted CI workflow validates the source and offline test suites. Hardware build, load, association, link-width, and throughput results must still be evaluated on a supported Mac and access point.
 
+## Capability status
+
+The project distinguishes code that is present, features demonstrated on hardware, experiments that require opt-in, and interfaces that deliberately return `kIOReturnUnsupported`.
+
+- Implemented and hardware-tested: MT7927 infrastructure Wi-Fi, scanning, association, reconnect, 20/40/80/160 MHz, WPA2-PSK, WPA3-SAE with PMF, and the MT6639 firmware loader.
+- Implemented but not release-qualified across all targets: 2.4 GHz operation, OWE, EHT/802.11be negotiation and rate reporting.
+- Experimental and opt-in: AWDL/AirDrop interface discovery and radio-window plumbing. The AWDL data queue remains host-only and has no radio TX/RX path.
+- Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and the optional macOS offload or diagnostics APIs listed in the capability matrix.
+
+See [docs/CAPABILITIES.md](docs/CAPABILITIES.md) for the complete declaration.
+
 ## Repository layout
 
 - `wifi/core`: MT7927 core source, ABI headers, build scripts, and firmware checksums
 - `wifi/native`: matching native front end and target ABI metadata
 - `bluetooth`: firmware loaders, receive-path experiments, HCI-order tests, and upstream notices
 - `vendor-blobs`: chunked firmware required to build
-- `docs`: reproducibility, architecture, testing, and release documentation
+- `docs`: capabilities, reproducibility, architecture, testing, and release documentation
 - `tools`: restore, verify, build, and package entry points
 
 ## Installation

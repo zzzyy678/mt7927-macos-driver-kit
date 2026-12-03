@@ -23,3 +23,5 @@
 | Signed or notarized distribution | not provided |
 
 Compatibility depends on the kernel build, firmware, PCI/USB topology, access-point behavior, country policy, and OpenCore configuration. Hardware reports should state all of those details.
+
+The precise implemented, verified, experimental, and unsupported feature list is maintained in [CAPABILITIES.md](CAPABILITIES.md).
