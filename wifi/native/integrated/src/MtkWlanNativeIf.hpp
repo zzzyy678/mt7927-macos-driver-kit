@@ -174,6 +174,7 @@ private:
     void finishJoin(bool ok, const uint8_t bssid[6]);
     void postLinkStatus(const uint8_t bssid[6], bool up, uint32_t reason);
     bool currentBss(uint8_t bssid[6], int32_t *noiseDbm = nullptr);  // BSS snapshot, optionally with home-channel noise
+    bool joinedSsidForBss(const uint8_t bssid[6], uint8_t ssid[32], uint8_t &ssidLen); // successful link only
     int joinMenuPassword(mtk_join_params &p, const uint8_t *password, unsigned length);
     static IOReturn gatedMenuSae(OSObject *owner, void *request, void *pt, void *rc, void *);
     static IOReturn gatedJoin(OSObject *owner, void *params, void *rc, void *, void *);

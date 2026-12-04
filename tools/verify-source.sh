@@ -41,9 +41,14 @@ find tools wifi/core/tools -type f -name '*.py' -print0 |
 python3 wifi/core/tools/eht80_air.py --help >/dev/null
 python3 wifi/native/tests/native_rx_budget.py
 
-printf 'Running Bluetooth offline tests\n'
 TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mt7927-tests.XXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
+
+clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
+  wifi/native/tests/current_ssid.cpp -o "$TEST_DIR/current-ssid"
+"$TEST_DIR/current-ssid"
+
+printf 'Running Bluetooth offline tests\n'
 
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   -fsanitize=address,undefined \

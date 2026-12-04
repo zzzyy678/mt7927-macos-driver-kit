@@ -487,16 +487,20 @@ IOReturn MtkWlanNativeIf::gatedSetMac(OSObject *owner, void *mac, void *rc, void
 // beacon rather than a probe response, 0x4000 rssi valid). 24H32 had the flags at +0x3c and the IEs at +0x40 (itlmt7925Native).
 // Then 0xed, scan done, a 4-byte status (0 = ok), which WCLScanManager::scanDoneEventHandler ends the request with.
 #include "MtkWclCurrentPhy.hpp"
+#include "MtkWclSsid.hpp"
 namespace {
 const uint32_t kEventScanResult = 0xc9, kEventScanDone = 0xed, kBeaconHeader = 0x44;   // == MtkWlanNativeIf::kBeaconHeader
-void buildBeacon(uint8_t *m, const mtk_bss_info &b, uint64_t association, int32_t noiseDbm = 0) {
+void buildBeacon(uint8_t *m, const mtk_bss_info &b, uint64_t association, int32_t noiseDbm = 0,
+                 const uint8_t *ssidOverride = nullptr, uint8_t ssidOverrideLen = 0) {
     const uint32_t ieLen = b.ie_len > MTK_BSS_IE_MAX ? MTK_BSS_IE_MAX : b.ie_len;
-    const uint8_t ssidLen = b.ssid_len > 32 ? 32 : b.ssid_len;
+    const bool repaired = mtkWclSsid::usable(ssidOverride, ssidOverrideLen);
+    const uint8_t *ssid = repaired ? ssidOverride : b.ssid;
+    const uint8_t ssidLen = repaired ? ssidOverrideLen : (b.ssid_len > 32 ? 32 : b.ssid_len);
     bzero(m, kBeaconHeader);
     const size_t published = mtkWclPhy::copy(m + kBeaconHeader, b.ie, ieLen, association);
     store<uint32_t>(m, 0, uint32_t(published));
     store<uint16_t>(m, 4, b.rf_band == 3 ? mtkSixChanspec(b.channel,b.six_width,b.six_center) : mtkChanspec(b.channel, b.ie, ieLen));
-    memcpy(m + 6, b.ssid, ssidLen);
+    memcpy(m + 6, ssid, ssidLen);
     m[0x26] = ssidLen;
     m[0x27] = b.channel;
     memcpy(m + 0x29, b.bssid, 6);
@@ -816,9 +820,15 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
         if (!scanCurrent(serial)) return;
         if (filter && !mtk_scan_has(filter, b.rf_band, b.channel)) continue;
         if (!b.channel || b.age_ms > 60000) continue;                                        // not heard in the last minute
-        if (wantLen && (b.ssid_len != wantLen || memcmp(b.ssid, want, wantLen))) continue;
+        uint8_t linkedSsid[32] = {};
+        uint8_t linkedSsidLen = 0;
+        const bool repaired = mtkWclSsid::hidden(b.ssid, b.ssid_len) &&
+            joinedSsidForBss(b.bssid, linkedSsid, linkedSsidLen);
+        const uint8_t *publishedSsid = repaired ? linkedSsid : b.ssid;
+        const uint8_t publishedSsidLen = repaired ? linkedSsidLen : b.ssid_len;
+        if (wantLen && (publishedSsidLen != wantLen || memcmp(publishedSsid, want, wantLen))) continue;
         const uint64_t phy = ctl && ctl->associationPhy() ? ctl->associationPhy()(core, b.bssid) : 0;
-        buildBeacon(beaconMsg, b, phy);
+        buildBeacon(beaconMsg, b, phy, 0, repaired ? linkedSsid : nullptr, repaired ? linkedSsidLen : 0);
         const bool target = MtkScan149Evidence::target(b);
         MtkScan149Evidence evidence;
         if (target) evidence.inspect(beaconMsg, MTK_BSS_IE_MAX);
@@ -977,6 +987,20 @@ bool MtkWlanNativeIf::currentBss(uint8_t bssid[6], int32_t *noiseDbm) {
     return found;
 }
 
+bool MtkWlanNativeIf::joinedSsidForBss(const uint8_t bssid[6], uint8_t ssid[32], uint8_t &ssidLen) {
+    if (!bssid || !ssid || !lock) return false;
+    bool found = false;
+    IOLockLock(lock);
+    if (nmLinkUp && mtkWclSsid::usable(wantSsid, wantSsidLen) &&
+        !memcmp(bssid, nmBssid, sizeof(nmBssid))) {
+        memcpy(ssid, wantSsid, wantSsidLen);
+        ssidLen = wantSsidLen;
+        found = true;
+    }
+    IOLockUnlock(lock);
+    return found;
+}
+
 IOReturn MtkWlanNativeIf::getWCL_LOW_LATENCY_INFO(apple80211_low_latency_info *d) {
     nativeCall(ctl, 'S', 525);
     if (!d) return kIOReturnError;
@@ -1123,10 +1147,21 @@ IOReturn MtkWlanNativeIf::getWCL_BSS_INFO(apple80211_beacon_msg *d) {
     uint8_t bssid[6];
     int32_t noiseDbm = 0;
     if (!currentBss(bssid, &noiseDbm) || !beaconMsg) return kIOReturnError;
+    uint8_t linkedSsid[32] = {};
+    uint8_t linkedSsidLen = 0;
+    const bool repaired = mtkWclSsid::hidden(curBss->ssid, curBss->ssid_len) &&
+        joinedSsidForBss(bssid, linkedSsid, linkedSsidLen);
     const uint64_t phy = ctl && ctl->associationPhy() ? ctl->associationPhy()(core, bssid) : 0;
-    buildBeacon(beaconMsg, *curBss, phy, noiseDbm);
+    buildBeacon(beaconMsg, *curBss, phy, noiseDbm,
+                repaired ? linkedSsid : nullptr, repaired ? linkedSsidLen : 0);
     memcpy(d, beaconMsg, kBeaconHeader + load<uint32_t>(beaconMsg, 0));
-    if (bssInfoTraced++ < 4) nativeTrace(ctl, "wcl:bss info answered ch=%u ssidLen=%u ie=%u", curBss->channel, curBss->ssid_len, curBss->ie_len);
+    char ssidRecord[96];
+    snprintf(ssidRecord, sizeof(ssidRecord), "cache %u linked %u repaired %u ch %u",
+             curBss->ssid_len, linkedSsidLen, repaired ? 1u : 0u, curBss->channel);
+    setProperty("MtkNativeCurrentBssSsid", ssidRecord);
+    if (bssInfoTraced++ < 4)
+        nativeTrace(ctl, "wcl:bss info answered ch=%u ssidLen=%u repaired=%u ie=%u",
+                    curBss->channel, repaired ? linkedSsidLen : curBss->ssid_len, repaired, curBss->ie_len);
     return kIOReturnSuccess;
 }
 
@@ -1254,6 +1289,9 @@ void MtkWlanNativeIf::finishJoin(bool ok, const uint8_t bssid[6]) {
         nmEverJoined = true;
         linkDownPending = false;
         IOLockUnlock(lock);
+        uint8_t currentAp[6];
+        memcpy(currentAp, bssid, sizeof(currentAp));
+        setCurrentApAddress(reinterpret_cast<ether_addr *>(currentAp));
         postLinkStatus(bssid, true, 0);
     }
     uint32_t assoc[2] = {ok ? 0u : 1u, 0};
@@ -1304,7 +1342,11 @@ void MtkWlanNativeIf::serviceJoin() {
         if (nmLinkUp) { nmLinkUp = false; down = true; memcpy(downBssid, nmBssid, 6); linkDowns++; }
     }
     IOLockUnlock(lock);
-    if (down) { postLinkStatus(downBssid, false, 1); reportLinkQuality(-1); }
+    if (down) {
+        setCurrentApAddress(nullptr);
+        postLinkStatus(downBssid, false, 1);
+        reportLinkQuality(-1);
+    }
     if (!active) {
         if ((++reannouncePolls % 50) != 0) return;                                 // every 500 ms
         // The Family's net manager wants to hear that beacons keep arriving: WCLNetManager::updateBeaconCounter (event 0xaf,
