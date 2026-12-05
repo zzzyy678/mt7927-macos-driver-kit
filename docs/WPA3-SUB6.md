@@ -31,6 +31,8 @@ The same build automatically returned to the 6 GHz production BSS after a wirele
 
 A 30-second four-stream TCP run measured 806.973 Mbps downstream and 569.468 Mbps upstream. A longer uplink run reached 585.270 Mbps. During sustained upstream traffic the AP-observed client rate selected EHT MCS 9 or 10 at 1921.5 to 2161.3 Mbps and showed zero AP transmit failures. The current test position therefore did not repeat the historical upstream result above 600 Mbps.
 
+The full restart produced boot `3B58B736-DA44-4069-AD4A-EB44792DE25F`. The driver pair loaded as `91662D01` and `CD9324EF`, automatic 6 GHz association completed, and an en1-bound gateway check passed 4/4. A subsequent 15-second four-stream run measured 562.502 Mbps downstream and 543.129 Mbps upstream. The AP retained the 2882.3 Mbps EHT MCS 13 receive rate at association but selected lower sustained rates during the transfer.
+
 ## Related implementation
 
 - Sub-6 scan admission accepts SAE-only and transition RSN profiles with CCMP and H2E.
