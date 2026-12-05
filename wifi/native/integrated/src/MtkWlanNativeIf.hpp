@@ -132,7 +132,7 @@ private:
     bool scanFiltered = false, scanSubmitting = false;
     unsigned scanSubsets = 0, scanSubsetHits = 0;
     unsigned scanShapeCalls = 0, scanWildcards = 0, scanRepeats = 0;
-    uint32_t scanPolls = 0, scansRequested = 0, scansDelivered = 0, scanResultsPosted = 0, scanTraced = 0;
+    uint32_t scanPolls = 0, scansRequested = 0, scansDelivered = 0, scansCoalesced = 0, scanResultsPosted = 0, scanTraced = 0;
     uint8_t scanSsidLen = 0;
     uint8_t scanSsid[32] = {};
     struct mtk_bss_info *bssSnap = nullptr;  // kBssSnap entries, filled under the core gate
@@ -150,7 +150,6 @@ private:
     // 0xd8 / 0x4e / 0xd3 / 0xd4 / 0xd5 events), and answers about the current BSS come from the core's cache
     bool joinActive = false;                 // a setWCL_ASSOCIATE is outstanding
     bool nmLinkUp = false;                   // what the Family was last told (0xd8 up)
-    bool nmEverJoined = false;
     bool linkDownPending = false;            // the core dropped the link while the Family thinks it is up (set from cbLink)
     uint8_t nmBssid[6] = {};
     uint64_t publishedPhy = 0;

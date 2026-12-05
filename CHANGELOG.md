@@ -6,6 +6,10 @@ All notable repository-level changes are recorded here. Component versions are l
 
 - Fixed online scan completion parsing so a sequence-matched `SCAN_DONE_BASIC` event is accepted by its firmware state, rather than requiring the diagnostic complete-channel count to equal the submitted channel count.
 - Retained scanned BSS entries for five minutes so 5 GHz results found during the boot sweep remain available while an RF3 station owns the shared band-1 radio.
+- Matched the Native scan-result delivery window to the five-minute core cache and coalesced repeated wildcard scan requests that would otherwise cancel each other during network switching.
+- Allowed the Native front end to announce a link recovered by the core after an initial explicit join failure, removing the empty Wi-Fi-list interval during first connect and network switches.
+- Scoped EHT-to-HE fallback to one association attempt and reset it at link teardown, so a later manual reconnect retries EHT instead of remaining pinned to 802.11ax.
+- Extended the fresh RF3 power receipt across a network switch from 30 to 120 seconds while retaining the same BSSID, channel, country and power checks.
 - Added regression coverage for valid 11-of-36 completion reports, alternate TLV order, malformed lengths, wrong sequence/state, and missing unsolicited-event flags.
 
 ## 0.1.0 - 2026-12-04

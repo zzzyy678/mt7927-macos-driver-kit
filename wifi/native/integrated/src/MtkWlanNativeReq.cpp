@@ -490,6 +490,7 @@ IOReturn MtkWlanNativeIf::gatedSetMac(OSObject *owner, void *mac, void *rc, void
 #include "MtkWclSsid.hpp"
 namespace {
 const uint32_t kEventScanResult = 0xc9, kEventScanDone = 0xed, kBeaconHeader = 0x44;   // == MtkWlanNativeIf::kBeaconHeader
+constexpr uint32_t kScanResultMaxAgeMs = 300000; // Match the core's five-minute BSS cache.
 void buildBeacon(uint8_t *m, const mtk_bss_info &b, uint64_t association, int32_t noiseDbm = 0,
                  const uint8_t *ssidOverride = nullptr, uint8_t ssidOverrideLen = 0) {
     const uint32_t ieLen = b.ie_len > MTK_BSS_IE_MAX ? MTK_BSS_IE_MAX : b.ie_len;
@@ -623,6 +624,19 @@ IOReturn MtkWlanNativeIf::setWCL_SCAN_REQ(apple80211ScanRequest *d) {
     if (scanSubmitting || partialTicket) {
         IOLockUnlock(lock);
         return kIOReturnBusy;
+    }
+    // WCL can issue a second wildcard scan while the first one is still
+    // running, especially around network switches. Starting a new serial
+    // cancels the first result delivery and can leave the menu empty until a
+    // later request. Both requests describe the same full-domain sweep.
+    if (scanActive && !scanSsidLen && !ssidLen) {
+        ++scansRequested;
+        ++scansCoalesced;
+        const uint64_t serial = scanSerial;
+        IOLockUnlock(lock);
+        setProperty("MtkNativeScanRequestSerial", serial, 64);
+        setProperty("MtkNativeScanCoalesced", scansCoalesced);
+        return kIOReturnSuccess;
     }
     call.allowPartial = !scanActive;
     call.serial = ++scanSerial;
@@ -819,7 +833,7 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
         const mtk_bss_info &b = bssSnap[i];
         if (!scanCurrent(serial)) return;
         if (filter && !mtk_scan_has(filter, b.rf_band, b.channel)) continue;
-        if (!b.channel || b.age_ms > 60000) continue;                                        // not heard in the last minute
+        if (!b.channel || b.age_ms > kScanResultMaxAgeMs) continue;
         uint8_t linkedSsid[32] = {};
         uint8_t linkedSsidLen = 0;
         const bool repaired = mtkWclSsid::hidden(b.ssid, b.ssid_len) &&
@@ -857,8 +871,8 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
     scansDelivered++;
     scanResultsPosted += posted;
     char s[224];
-    snprintf(s, sizeof(s), "requests %u delivered %u results %u (last %u of %u cached) subsetHits %u rnrMisses %u serial %llu target149 %u status %u done %x",
-             scansRequested, scansDelivered, scanResultsPosted, posted, n, scanSubsetHits, scanRnrMisses,
+    snprintf(s, sizeof(s), "requests %u delivered %u coalesced %u results %u (last %u of %u cached) subsetHits %u rnrMisses %u serial %llu target149 %u status %u done %x",
+             scansRequested, scansDelivered, scansCoalesced, scanResultsPosted, posted, n, scanSubsetHits, scanRnrMisses,
              (unsigned long long)serial, unsigned(observed149), status, (unsigned)done);
     setProperty("MtkNativeScan", s);
     if (scanTraced++ < 12) nativeTrace(ctl, "scan:delivered %u of %u", posted, n);
@@ -1287,7 +1301,6 @@ void MtkWlanNativeIf::finishJoin(bool ok, const uint8_t bssid[6]) {
         IOLockLock(lock);
         memcpy(nmBssid, bssid, 6);
         nmLinkUp = true;
-        nmEverJoined = true;
         linkDownPending = false;
         IOLockUnlock(lock);
         uint8_t currentAp[6];
@@ -1405,7 +1418,10 @@ void MtkWlanNativeIf::serviceJoin() {
             beaconReports++;
         }
         IOLockLock(lock);
-        bool want = nmEverJoined && radioUp && !nmLinkUp && !linkDownPending;
+        // The core connection manager may recover a failed first join, or
+        // auto-connect during boot, without another setWCL_ASSOCIATE. The
+        // Family still needs the complete link-up sequence for that real link.
+        bool want = radioUp && !nmLinkUp && !linkDownPending;
         IOLockUnlock(lock);
         uint8_t bssid[6];
         if (want && currentBss(bssid)) {

@@ -2030,6 +2030,7 @@ void MtkWlan::joinService() {
         const auto retryHeAfterEht = [this](uint32_t reason) {
             ehtBlocked = true;
             memcpy(ehtFailedPeer, tgtBssid, 6);
+            setNum("MtkEhtBlocked", 1);
             setNum("MtkEhtLastAssocFailure", reason);
             joinTries = 0;
             sendAssoc();
@@ -2349,6 +2350,7 @@ void MtkWlan::joinFail(uint32_t result) {
     if (ehtRequested || ehtActive) {
         ehtBlocked = true;
         memcpy(ehtFailedPeer, tgtBssid, sizeof(ehtFailedPeer));
+        setNum("MtkEhtBlocked", 1);
         setNum("MtkEhtFailure", result);
     }
     if (!saeCredentials.menu.confirmed && tgtRfBand == MTK_RF_6G &&
@@ -2390,6 +2392,16 @@ void MtkWlan::joinFail(uint32_t result) {
 // the firmware records (best effort), back to idle. Never called from the RX path (the tick does it).
 void MtkWlan::joinTeardown(uint16_t reason) {
     markSerStage(MtkSerFirst::Teardown);
+    // An EHT->HE fallback is scoped to one association attempt. Once the
+    // link is gone, the next explicit switch/reconnect must re-offer EHT;
+    // otherwise a transient association rejection leaves the peer pinned to
+    // 802.11ax until reboot.
+    if (ehtBlocked) {
+        ehtBlocked = false;
+        bzero(ehtFailedPeer, sizeof(ehtFailedPeer));
+        setNum("MtkEhtBlocked", 0);
+        setProperty("MtkEhtBlockReset", "link teardown");
+    }
     if (sixCnm.table.waiting) {
         sixCnm.table.waiting = false;
         setProperty("MtkSixPreAuthCnm","owner ended during query");

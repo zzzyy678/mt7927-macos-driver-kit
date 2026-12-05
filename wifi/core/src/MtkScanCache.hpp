@@ -17,7 +17,7 @@ struct MtkScanScope {
 };
 
 struct MtkScanCache {
-    static constexpr uint64_t freshMs = 30000, busyMs = 2500;
+    static constexpr uint64_t freshMs = 30000, sixPowerFreshMs = 120000, busyMs = 2500;
     static constexpr uint8_t scanDoneState = 7;
     uint32_t domain = 0, previousPackets = 0;
     uint64_t sampledAt = 0, busyAt = 0, completeAt = 0;

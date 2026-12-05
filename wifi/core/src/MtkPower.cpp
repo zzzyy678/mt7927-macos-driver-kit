@@ -172,7 +172,10 @@ void MtkWlan::noteSixPower(MtkSixOperation &op, const uint8_t *frame, unsigned l
     if (!beacon || len < 36) return;
     op.clientPower = mtkSixClientLimit(frame + 36, len - 36, op.width, &op.powerError, &op.tpe);
     op.powerDomain = scanCache.domain;
-    op.powerUntil = ioNowMs() + MtkScanCache::freshMs;
+    // The macOS network-switch flow can spend more than 30 seconds between
+    // scanning and issuing the join. Keep the same BSSID/channel/power receipt
+    // valid across that flow without relaxing any regulatory or rate checks.
+    op.powerUntil = ioNowMs() + MtkScanCache::sixPowerFreshMs;
     if (sixPowerLimit == -128 || memcmp(frame + 16, sixPowerPeer, 6)) return;
     if (op.primary == sixPowerCh && op.width == sixPowerWidth && op.center == sixPowerCenter &&
         sixTargetPower(op) >= sixPowerLimit &&
