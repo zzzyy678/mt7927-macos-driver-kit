@@ -33,6 +33,21 @@ A 30-second four-stream TCP run measured 806.973 Mbps downstream and 569.468 Mbp
 
 The full restart produced boot `3B58B736-DA44-4069-AD4A-EB44792DE25F`. The driver pair loaded as `91662D01` and `CD9324EF`, automatic 6 GHz association completed, and an en1-bound gateway check passed 4/4. A subsequent 15-second four-stream run measured 562.502 Mbps downstream and 543.129 Mbps upstream. The AP retained the 2882.3 Mbps EHT MCS 13 receive rate at association but selected lower sustained rates during the transfer.
 
+## Uplink rate-control investigation
+
+The AP survey reported approximately -87 dBm noise on the occupied 6435 MHz channel. Most other 6 GHz survey channels reported approximately -92 dBm. A temporary move to the cleaner channel 37 sub-block reproduced an association timeout, so the AP was restored to channel 97 and 160 MHz.
+
+Three rate-control approaches were tested and rejected:
+
+| Approach | Observed result | Decision |
+|---|---|---|
+| EHT fixed rate, MCS10/160 MHz/2SS | 185.302 Mbps upstream | Failed. The fixed-rate path did not preserve the normal aggregation behavior. |
+| EHT fixed rate, MCS13/160 MHz/2SS | No usable data flow | Failed and restored by reboot. |
+| SPE MCS11 rate hint | 532.480 Mbps upstream, AP remained at MCS9 | Failed. The firmware ignored the hint for sustained traffic. |
+| STA_REC_PHY RCPI reseed with station-table rebuild | 536.861 to 547.418 Mbps upstream | Failed. Signal evidence and rebuild returned higher than 0xdc did not increase sustained throughput. |
+
+The accepted `f424` / `CD9324EF` pair was restored after each rejected candidate. Final verification showed automatic WPA3-SAE association on channel 97, EHT160, two spatial streams, and an IPv4 address. The strict 600 Mbps bidirectional result remains unconfirmed at this AP location.
+
 ## Related implementation
 
 - Sub-6 scan admission accepts SAE-only and transition RSN profiles with CCMP and H2E.
