@@ -1012,8 +1012,14 @@ bool MtkWlanNativeIf::joinedSsidForBss(const uint8_t bssid[6], uint8_t ssid[32],
     if (!bssid || !ssid || !lock) return false;
     bool found = false;
     IOLockLock(lock);
-    if (nmLinkUp && mtkWclSsid::usable(wantSsid, wantSsidLen) &&
-        !memcmp(bssid, nmBssid, sizeof(nmBssid))) {
+    if (nmLinkUp && !memcmp(bssid, nmBssid, sizeof(nmBssid)) &&
+        mtkWclSsid::usable(nmSsid, nmSsidLen)) {
+        memcpy(ssid, nmSsid, nmSsidLen);
+        ssidLen = nmSsidLen;
+        found = true;
+    } else if (nmLinkUp && !memcmp(bssid, nmBssid, sizeof(nmBssid)) &&
+               mtkWclSsid::usable(wantSsid, wantSsidLen)) {
+        // A callback can announce the link before the status snapshot is read.
         memcpy(ssid, wantSsid, wantSsidLen);
         ssidLen = wantSsidLen;
         found = true;
@@ -1282,6 +1288,20 @@ void MtkWlanNativeIf::postLinkStatus(const uint8_t bssid[6], bool up, uint32_t r
 // current BSS, which is what GET SSID / BSSID / CHANNEL then answer from), then the join manager's four events.
 void MtkWlanNativeIf::finishJoin(bool ok, const uint8_t bssid[6]) {
     if (ok) {
+        uint8_t linkedSsid[32] = {};
+        uint8_t linkedSsidLen = 0;
+        // Core-managed recovery can connect without another WCL request. Use
+        // the authorized station state rather than the last requested SSID.
+        mtk_status authoritative{};
+        if (coreLoop &&
+            coreLoop->runAction(gatedStatus, this, &authoritative, nullptr, nullptr) == kIOReturnSuccess &&
+            authoritative.state == MTK_ST_CONNECTED && authoritative.port_open &&
+            !memcmp(authoritative.bssid, bssid, 6) &&
+            mtkWclSsid::usable(reinterpret_cast<const uint8_t *>(authoritative.ssid),
+                               authoritative.ssid_len)) {
+            linkedSsidLen = authoritative.ssid_len;
+            memcpy(linkedSsid, authoritative.ssid, linkedSsidLen);
+        }
         const uint64_t phy = ctl && ctl->associationPhy() ? ctl->associationPhy()(core, bssid) : 0;
         if (phy && phy != publishedPhy) {
             // Only the driver's workqueue enters here. WCL keeps its EHT flag when it
@@ -1307,6 +1327,13 @@ void MtkWlanNativeIf::finishJoin(bool ok, const uint8_t bssid[6]) {
         }
         IOLockLock(lock);
         memcpy(nmBssid, bssid, 6);
+        if (!linkedSsidLen && mtkWclSsid::usable(wantSsid, wantSsidLen) &&
+            (!memcmp(wantBssid, bssid, 6) || !memcmp(wantBssid, "\0\0\0\0\0\0", 6))) {
+            linkedSsidLen = wantSsidLen;
+            memcpy(linkedSsid, wantSsid, linkedSsidLen);
+        }
+        nmSsidLen = linkedSsidLen;
+        memcpy(nmSsid, linkedSsid, sizeof(nmSsid));
         nmLinkUp = true;
         linkDownPending = false;
         IOLockUnlock(lock);

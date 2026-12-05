@@ -152,6 +152,8 @@ private:
     bool nmLinkUp = false;                   // what the Family was last told (0xd8 up)
     bool linkDownPending = false;            // the core dropped the link while the Family thinks it is up (set from cbLink)
     uint8_t nmBssid[6] = {};
+    uint8_t nmSsid[32] = {};
+    uint8_t nmSsidLen = 0;
     uint64_t publishedPhy = 0;
     uint8_t wantSsidLen = 0;
     uint8_t wantSsid[32] = {};
