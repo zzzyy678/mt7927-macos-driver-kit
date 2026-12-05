@@ -10,6 +10,7 @@ All notable repository-level changes are recorded here. Component versions are l
 - Allowed the Native front end to announce a link recovered by the core after an initial explicit join failure, removing the empty Wi-Fi-list interval during first connect and network switches.
 - Scoped EHT-to-HE fallback to one association attempt and reset it at link teardown, so a later manual reconnect retries EHT instead of remaining pinned to 802.11ax.
 - Extended the fresh RF3 power receipt across a network switch from 30 to 120 seconds while retaining the same BSSID, channel, country and power checks.
+- Suppressed anonymous hidden-BSS entries in Native scan delivery when their SSID cannot be recovered, keeping "hidden network" rows out of the macOS Wi-Fi menu while preserving the currently authorized hidden network.
 - Added regression coverage for valid 11-of-36 completion reports, alternate TLV order, malformed lengths, wrong sequence/state, and missing unsolicited-event flags.
 
 ## 0.1.0 - 2026-12-04

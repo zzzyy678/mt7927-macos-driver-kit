@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: ISC
 #include "MtkWclCurrentPhy.hpp"
+#include "MtkWclSsid.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -11,6 +12,12 @@ uint64_t association(unsigned phy) {
 } // namespace
 
 int main() {
+    const uint8_t emptySsid[32] = {};
+    const uint8_t namedSsid[1] = {1};
+    assert(mtkWclSsid::hidden(emptySsid, sizeof(emptySsid)));
+    assert(mtkWclSsid::hidden(nullptr, 0));
+    assert(mtkWclSsid::usable(namedSsid, sizeof(namedSsid)));
+
     const uint8_t ies[] = {
         48, 2, 0, 0,                         // RSN marker
         255, 4, 35, 1, 2, 3,                // HE Capabilities

@@ -827,7 +827,7 @@ IOReturn MtkWlanNativeIf::gatedDeliverSubset(OSObject *owner, void *arg, void *c
 
 void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint8_t *want, uint8_t wantLen,
                                          const mtk_scan_channel_set *filter, uint32_t status) {
-    uint32_t posted = 0;
+    uint32_t posted = 0, hiddenSkipped = 0;
     bool observed149 = false;
     for (uint32_t i = 0; i < n && beaconMsg; i++) {
         const mtk_bss_info &b = bssSnap[i];
@@ -838,6 +838,13 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
         uint8_t linkedSsidLen = 0;
         const bool repaired = mtkWclSsid::hidden(b.ssid, b.ssid_len) &&
             joinedSsidForBss(b.bssid, linkedSsid, linkedSsidLen);
+        // A beacon with no usable SSID must not become an anonymous "hidden
+        // network" row in the macOS menu. Only the currently authorized BSS can
+        // be named from the Family's joined-SSID state.
+        if (mtkWclSsid::hidden(b.ssid, b.ssid_len) && !repaired) {
+            ++hiddenSkipped;
+            continue;
+        }
         const uint8_t *publishedSsid = repaired ? linkedSsid : b.ssid;
         const uint8_t publishedSsidLen = repaired ? linkedSsidLen : b.ssid_len;
         if (wantLen && (publishedSsidLen != wantLen || memcmp(publishedSsid, want, wantLen))) continue;
@@ -870,9 +877,9 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
     const IOReturn done = postEvent(kEventScanDone, &status, sizeof(status));
     scansDelivered++;
     scanResultsPosted += posted;
-    char s[224];
-    snprintf(s, sizeof(s), "requests %u delivered %u coalesced %u results %u (last %u of %u cached) subsetHits %u rnrMisses %u serial %llu target149 %u status %u done %x",
-             scansRequested, scansDelivered, scansCoalesced, scanResultsPosted, posted, n, scanSubsetHits, scanRnrMisses,
+    char s[256];
+    snprintf(s, sizeof(s), "requests %u delivered %u coalesced %u hiddenSkipped %u results %u (last %u of %u cached) subsetHits %u rnrMisses %u serial %llu target149 %u status %u done %x",
+             scansRequested, scansDelivered, scansCoalesced, hiddenSkipped, scanResultsPosted, posted, n, scanSubsetHits, scanRnrMisses,
              (unsigned long long)serial, unsigned(observed149), status, (unsigned)done);
     setProperty("MtkNativeScan", s);
     if (scanTraced++ < 12) nativeTrace(ctl, "scan:delivered %u of %u", posted, n);
