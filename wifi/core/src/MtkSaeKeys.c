@@ -32,8 +32,10 @@ static int supported(int owe,const uint8_t *rsn, size_t len, const uint8_t *ext,
         (unsigned)(ext[2] & 15) + 1 != ext[1] || (!owe && !(ext[2] & 0x20)))) return 0;
     const uint8_t *p = rsn + 8;
     size_t left = len - 8;
+    // SAE-only BSSes advertise MFPC|MFPR. A WPA2/WPA3 transition BSS
+    // advertises MFPC while still requiring PMF for its SAE association.
     if (!offered(&p, &left, 4) || (owe && (left < 2 || le16(p) != 1)) || !offered(&p, &left, owe ? 18 : 8) || left < 2 ||
-        (le16(p) & 0xc0) != 0xc0) return 0;
+        !(le16(p) & 0x80)) return 0;
     p += 2;
     left -= 2;
     if (!left) return 1; // BIP-CMAC-128 is the default group management cipher.

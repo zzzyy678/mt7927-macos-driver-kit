@@ -1,0 +1,39 @@
+# Sub-6 GHz WPA3 and Transition-Mode Acceptance
+
+## Build under test
+
+| Artifact | UUID | SHA-256 |
+|---|---|---|
+| `MtkWlan.kext` | `91662D01-FA3D-3841-812F-59D13BF5A4FE` | `f424e96359662ab38b4a2d433907a06ee5d78e4fbf372a57217c3a87cfdbcf92` |
+| `MtkWlanNative.kext` | `CD9324EF-CB4E-3587-AB3E-3040EBD97C90` | `b4b6d70a546b86259703f8cd4384daea0c7b30f2f17520674ce40249dc286b79` |
+
+The dated field test used hostapd test BSSes with H2E enabled. Production AP networks remained configured throughout each isolated test. The management interface remained on the 2.4 GHz production BSS while the 5 GHz test BSS was changed.
+
+## Protocol results
+
+| Band and profile | AP authentication | PMF | Negotiated PHY | Down Mbps | Up Mbps |
+|---|---|---:|---|---:|---:|
+| 5 GHz pure SAE | `auth_alg=sae` | yes | EHT80, 2 streams | 110.558 | 57.545 |
+| 5 GHz SAE plus WPA2 | `auth_alg=sae` | yes | EHT80, 2 streams | 60.080 | 100.776 |
+| 2.4 GHz pure SAE | `auth_alg=sae` | yes | HE20, 2 streams | 78.171 | 39.311 |
+| 2.4 GHz SAE plus WPA2 | `auth_alg=sae` | yes | HE20, 2 streams | 69.828 | 61.705 |
+
+All four AP station records reached `authorized`, retained `authenticated`, and reported `MFP: yes`. The AP completed the four-way handshake for every path.
+
+## Regression checks
+
+The same build automatically returned to the 6 GHz production BSS after a wireless power cycle and after a full target restart. The active link reported:
+
+- channel 97 at 160 MHz;
+- EHT with two spatial streams;
+- WPA3-SAE with PMF;
+- 2882.3 Mbps AP-observed receive rate at association.
+
+A 30-second four-stream TCP run measured 806.973 Mbps downstream and 569.468 Mbps upstream. A longer uplink run reached 585.270 Mbps. During sustained upstream traffic the AP-observed client rate selected EHT MCS 9 or 10 at 1921.5 to 2161.3 Mbps and showed zero AP transmit failures. The current test position therefore did not repeat the historical upstream result above 600 Mbps.
+
+## Related implementation
+
+- Sub-6 scan admission accepts SAE-only and transition RSN profiles with CCMP and H2E.
+- SAE authentication, association RSNE/RSNXE transmission, PMF management protection, key installation, and receive validation run on 2.4 and 5 GHz.
+- The 6 GHz profile checks remain stricter and require MFPR.
+- `wifi/core/tests/sae_sub6_profile.cpp` covers pure SAE, transition mode, missing H2E, and missing MFPC.

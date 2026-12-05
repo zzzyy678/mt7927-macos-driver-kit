@@ -113,6 +113,47 @@ inline bool mtkSaeInitialProfile(const uint8_t *ies, unsigned len) {
     return !mtkSaeProfileError(ies,len);
 }
 
+// WPA3 on 2.4/5 GHz can be SAE-only or a WPA2/WPA3 transition BSS. The
+// transition profile advertises MFPC without MFPR because WPA2 clients remain
+// eligible, while this driver's SAE association still negotiates protected
+// management frames. Keep the same CCMP and H2E requirements as the 6 GHz path.
+inline const char *mtkSaeSub6ProfileError(const uint8_t *ies, unsigned len) {
+    bool rsn = false, rsnxe = false;
+    const uint8_t ccmp[] = {0, 15, 172, 4}, sae[] = {0, 15, 172, 8};
+    while (len >= 2) {
+        const unsigned id = ies[0], n = ies[1];
+        len -= 2;
+        ies += 2;
+        if (n > len) return "ie-length";
+        if (id == 244) {
+            if (rsnxe || !n || unsigned((ies[0] & 15) + 1) != n) return "rsnxe-format";
+            if (!(ies[0] & 0x20)) return "no-h2e";
+            rsnxe = true;
+        } else if (id == 48) {
+            if (rsn || n < 20 || ies[0] != 1 || ies[1]) return "rsne-format";
+            if (memcmp(ies + 2, ccmp, 4)) return "group-cipher";
+            unsigned pos = 6;
+            for (unsigned wanted = 0; wanted < 2; ++wanted) {
+                if (pos + 2 > n) return "rsne-length";
+                const unsigned count = ies[pos] | unsigned(ies[pos + 1]) << 8;
+                pos += 2;
+                if (!count || count > (n - pos) / 4) return "suite-length";
+                bool found = false;
+                const uint8_t *suite = wanted ? sae : ccmp;
+                for (unsigned i = 0; i < count; ++i, pos += 4)
+                    found |= !memcmp(ies + pos, suite, 4);
+                if (!found) return wanted ? "ordinary-sae" : "pairwise-ccmp";
+            }
+            if (pos + 2 > n) return "rsne-length";
+            if (!(ies[pos] & 0x80)) return "no-mfpc";
+            rsn = true;
+        }
+        len -= n;
+        ies += n;
+    }
+    return len ? "ie-tail" : !rsn ? "no-rsne" : !rsnxe ? "no-rsnxe" : nullptr;
+}
+
 // OWE under the current RF3 profile uses a single AKM, CCMP-128 and PMF.
 inline bool mtkOweRsne(const uint8_t *ie, unsigned bytes, const uint8_t **pmkid=nullptr) {
     const uint8_t fields[]={1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,18};
@@ -184,14 +225,15 @@ struct MtkSaeBeacon {
     bool owe=false;
     uint16_t rsneLen = 0;
     uint8_t rsnxeLen = 0;
-    void capture(const uint8_t *ies, unsigned len) {
+    void capture(const uint8_t *ies, unsigned len, bool sixProfile = true) {
         rsneLen = rsnxeLen = 0;
         MtkOwePeerIes parsed;
         owe=parsed.parse(ies,len,false);
-        profileError=owe ? nullptr : mtkSaeProfileError(ies,len);
+        profileError=owe ? nullptr : sixProfile ? mtkSaeProfileError(ies,len) : mtkSaeSub6ProfileError(ies,len);
         if (profileError) return;
         while (len >= 2) {
             const unsigned size = 2u + ies[1];
+            if (size > len) break;
             if (ies[0] == 48) {
                 memcpy(rsne,ies,size); rsneLen = uint16_t(size);
             } else if (ies[0] == 244) {

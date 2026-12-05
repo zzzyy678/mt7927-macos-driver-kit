@@ -17,11 +17,11 @@ This document defines what the repository claims to implement and what it delibe
 |---|---|---|
 | MT7927 PCIe initialization and firmware load | Verified | The core initializes the supported MT7927/MT6639 PCIe function on the documented macOS x86_64 target. |
 | Infrastructure station mode | Verified | Scan, authentication, association, link setup, rejoin, and Ethernet data transport are implemented. |
-| 2.4 GHz | Implemented | Channel and join paths exist. Dedicated release-level regression coverage is incomplete. |
-| 5 GHz | Verified | 80 MHz operation and secured association have been exercised. Wider 5 GHz operation depends on the AP and firmware. |
-| 6 GHz | Verified | Association and data transfer are implemented; the included throughput record is HE160 with WPA3-SAE and PMF. |
+| 2.4 GHz | Verified | HE20 association and data transfer have been exercised with WPA2, WPA3-SAE, and WPA2/WPA3 transition profiles. |
+| 5 GHz | Verified | EHT80 operation and secured association have been exercised with WPA2, WPA3-SAE, and WPA2/WPA3 transition profiles. Wider 5 GHz operation depends on the AP and firmware. |
+| 6 GHz | Verified | Association and data transfer are implemented. EHT160 has been exercised with WPA3-SAE and PMF. |
 | 20, 40, and 80 MHz | Implemented | The bandwidth-selection and fallback paths exist. 80 MHz has hardware evidence; lower widths are not all release-qualified individually. |
-| 160 MHz | Verified | A 6 GHz HE160 association/data path has been exercised. Actual width depends on the AP and firmware. |
+| 160 MHz | Verified | A 6 GHz EHT160 association/data path has been exercised. Actual width depends on the AP and firmware. |
 | 320 MHz | Not implemented | No active 320 MHz or 320 MHz EHT operation is programmed. The project does not claim 6 GHz EHT320. |
 | 2x2 MIMO | Verified | The validated 160 MHz records use two spatial streams. |
 | HT/VHT/HE | Implemented | Legacy, VHT, and HE capability/rate paths exist. HE160 is the release-qualified mode recorded in the included test evidence. |
@@ -29,7 +29,8 @@ This document defines what the repository claims to implement and what it delibe
 | EHT puncturing | Not implemented | A punctured subchannel map is not programmed. |
 | Multi-link operation (MLO) | Not implemented | Optional EHT MLO fields are not advertised and no multi-link station state machine is present. |
 | WPA2-PSK | Verified | CCMP/GCMP WPA2-PSK association and key installation are implemented. |
-| WPA3-SAE | Verified | Ordinary SAE H2E and PMF are implemented and have been exercised on the documented hardware. |
+| WPA3-SAE | Verified | Ordinary SAE H2E and PMF are implemented on 2.4, 5, and 6 GHz. Pure SAE and transition BSS profiles have been exercised on the documented hardware. |
+| WPA2/WPA3 transition mode | Verified | Mixed RSN profiles connect with SAE on 2.4 and 5 GHz while retaining PMF. |
 | OWE | Implemented | Open-mesh transition and OWE association paths exist. Coverage across all bands and APs is incomplete. |
 | Country injection using `mtkcountry` | Implemented | A two-letter country boot argument can drive the regulatory profile. The operator remains responsible for legal channel and power settings. |
 | Automatic association and rejoin | Verified | Saved-network association and recovery paths exist for the validated environment. |
@@ -45,6 +46,8 @@ This document defines what the repository claims to implement and what it delibe
 | Ranging and location services | Not implemented | Ranging capability, start, and authenticate interfaces return unsupported. |
 | Background scan cache and WNM offload | Not implemented | These optional host offloads are not implemented. |
 | Thermal, power-budget, LQM, dynamic-SAR, and crash-dump APIs | Not implemented | Optional telemetry and platform-management interfaces return unsupported. |
+
+The exact sub-6 GHz build identities, AP protocol evidence, and throughput results are recorded in [WPA3-SUB6.md](WPA3-SUB6.md).
 
 ## AWDL and AirDrop
 

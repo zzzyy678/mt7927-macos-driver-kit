@@ -7,7 +7,7 @@
 - Wi-Fi core: MT7927
 - Wi-Fi native ABI metadata: builds `25G241` and `25G332`
 - Bluetooth controller: MT6639/MT7925 USB function
-- Wi-Fi security tested: WPA2 and WPA3-SAE with PMF
+- Wi-Fi security tested: WPA2, WPA3-SAE with PMF on 2.4, 5, and 6 GHz, and WPA2/WPA3 transition mode on 2.4 and 5 GHz
 - Bandwidth coverage in the source: 20, 40, 80, and 160 MHz
 
 ## Status

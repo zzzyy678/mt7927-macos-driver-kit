@@ -234,7 +234,7 @@ void MtkWlan::secRandom(void *, uint8_t *buf, size_t n) {
 bool MtkWlan::secStartSae() {
     portOpen = ptkInstalled = false;
     const bool owe=wantOwe && saeBeacon.owe && oweKeysReady;
-    if (!ifEnabled || tgtRfBand != MTK_RF_6G || !(owe || (wantSae && saeAuth.phase==MTK_SAE_ACCEPTED)) ||
+    if (!ifEnabled || (owe && tgtRfBand != MTK_RF_6G) || !(owe || (wantSae && saeAuth.phase==MTK_SAE_ACCEPTED)) ||
         saeEpoch != att.epoch() || saeAttempt != att.attemptsStarted() ||
         !secSaeClearHardware()) return false;
     uint8_t nonce[32];
@@ -279,7 +279,7 @@ int MtkWlan::secSaeInstall(void *ctx, mtk_sae_key_kind kind, uint8_t id, const u
     // through each response before updating key state or packet counters.
     const auto current = [&]() {
         return d.linkUp && (d.joinState == 4 || d.joinState == 5) && !d.deauthPending &&
-               !d.disconnectPending && !d.switchPending && d.tgtRfBand == MTK_RF_6G &&
+               !d.disconnectPending && !d.switchPending &&
                epoch == d.saeEpoch && epoch == d.att.epoch() && attempt == d.saeAttempt &&
                attempt == d.att.attemptsStarted() && !memcmp(peer, d.tgtBssid, sizeof(peer));
     };
@@ -327,7 +327,7 @@ int MtkWlan::secSaeInstall(void *ctx, mtk_sae_key_kind kind, uint8_t id, const u
 }
 
 void MtkWlan::secSaeService() {
-    if (!ifEnabled || tgtRfBand != MTK_RF_6G || saeEpoch != att.epoch() || saeAttempt != att.attemptsStarted() ||
+    if (!ifEnabled || saeEpoch != att.epoch() || saeAttempt != att.attemptsStarted() ||
         switchPending || disconnectPending || deauthPending || !linkUp) return;
     const uint64_t now = ioNowMs();
     if (saeKeys.rekey && now - saeRekeyStartedMs >= 5000) {
@@ -369,9 +369,9 @@ void MtkWlan::secSaeService() {
 bool MtkWlan::secSaePeer(uint32_t d1, uint32_t d3, bool group) const {
     const unsigned wcid = d1 & 0xfffu;
     const bool unicast = ((d3 >> 16) & 3u) == 1;
-    return ifEnabled && tgtRfBand == MTK_RF_6G && (wantSae || (wantOwe && saeBeacon.owe)) && !switchPending && !disconnectPending && !deauthPending &&
+    return ifEnabled && (wantSae || (wantOwe && saeBeacon.owe)) && !switchPending && !disconnectPending && !deauthPending &&
            saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted() && tgtCh != 0 &&
-           mtkSixRxPrimary(uint8_t(d3 >> 8)) == tgtCh && unicast != group &&
+           (tgtRfBand == MTK_RF_6G ? mtkSixRxPrimary(uint8_t(d3 >> 8)) : uint8_t(d3 >> 8)) == tgtCh && unicast != group &&
            (wcid == 1 || (group && wcid == 19));
 }
 

@@ -921,8 +921,8 @@ void MtkWlan::bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint
     b.probe = (frame[0] & 0xf0) == 0x50;
     b.sixHe = sixHe;
     b.sixOperation = sixOperation;
+    b.saeBeacon.capture(frame + 36, len - 36, rfBand == MTK_RF_6G);
     if (rfBand == MTK_RF_6G) {
-        b.saeBeacon.capture(frame + 36, len - 36);
         if (sourceFrame && frame[0]==0x80 && joinState && wantOwe && tgtRfBand==MTK_RF_6G &&
             !memcmp(bssid,tgtBssid,6) && (!b.saeBeacon.owe || (le16(frame+34)&0x13)!=0x11))
             disconnectPending=true;
@@ -965,7 +965,7 @@ void MtkWlan::bssParseSec(MtkBss &b) {
     b.flags &= (uint8_t)~(MTK_BSS_MFPC | MTK_BSS_MFPR);
     const uint8_t *wpa = nullptr;
     size_t wpaLen = 0;
-    const bool fullSae = b.rfBand == MTK_RF_6G && b.saeBeacon.rsneLen;
+    const bool fullSae = b.saeBeacon.rsneLen && !b.saeBeacon.profileError;
     const uint8_t *ies = fullSae ? b.saeBeacon.rsne : b.ie;
     const uint8_t *end = ies + (fullSae ? b.saeBeacon.rsneLen : b.ieLen);
     for (const uint8_t *ie = ies; ie + 2 <= end && ie + 2 + ie[1] <= end; ie += 2 + ie[1]) {
@@ -1008,8 +1008,8 @@ void MtkWlan::bssParseSec(MtkBss &b) {
     }
 }
 
-// What we can join: an open network without a key; with a PMK a WPA2 network that offers AKM PSK with pairwise
-// CCMP (EAPOL descriptor version 2) and a CCMP or TKIP group key, and does not require management frame protection
+// What we can join: an open network without a key; with a key an RSN network offering PSK or SAE, CCMP and a supported group
+// cipher. The join owner applies the stricter PSK-versus-SAE and PMF checks once it knows which key type was requested.
 bool MtkWlan::bssJoinable(const MtkBss &b, bool withKey) const {
     if (!b.ssidLen) return false;
     if (b.rfBand == MTK_RF_6G) {
@@ -1023,9 +1023,9 @@ bool MtkWlan::bssJoinable(const MtkBss &b, bool withKey) const {
     }
     if (!withKey) return b.sec == MTK_SEC_OPEN;
     if (b.sec != MTK_SEC_RSN) return false;
-    if (!(b.akm & MTK_AKM_PSK) || !(b.pairwise & MTK_CIPHER_CCMP)) return false;
+    if (!(b.akm & (MTK_AKM_PSK | MTK_AKM_SAE)) || !(b.pairwise & MTK_CIPHER_CCMP)) return false;
     if (b.group != 4 && b.group != 2) return false;
-    if (b.flags & MTK_BSS_MFPR) return false;
+    if ((b.flags & MTK_BSS_MFPR) && !((b.akm & MTK_AKM_SAE) && b.saeBeacon.rsneLen)) return false;
     return true;
 }
 

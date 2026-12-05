@@ -142,11 +142,11 @@ void MtkWlan::noteMgmt(const uint8_t *p, uint32_t len) {
     // indication only while this 6 GHz station still owns its confirmed SAE attempt.
     if (d2 & (1u << 25)) {
         const bool openAuthReply = wantFc == 0xb0 && le16(f + 24) == 0 && le16(f + 26) == 2;
-        const bool sixAssocReply = wantFc == 0x10 && tgtRfBand == MTK_RF_6G &&
+        const bool saeAssocReply = wantFc == 0x10 &&
                                    ((wantSae && saeAuth.phase == MTK_SAE_ACCEPTED) || (wantOwe && oweStarted)) && !switchPending && !disconnectPending &&
                                    !deauthPending && saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted() &&
                                    !(d2 & (1u << 27));
-        if (!openAuthReply && !sixAssocReply) return;
+        if (!openAuthReply && !saeAssocReply) return;
     }
     uint32_t n = len - off;
     if (tgtRfBand == MTK_RF_6G && wantFc == 0x10 && le16(f + 26) == 30)
@@ -313,7 +313,7 @@ void MtkWlan::parseAp() {
 }
 
 bool MtkWlan::ipHomeEligible() const {
-    return tgtRfBand != MTK_RF_6G && ipHomeEnabled && isMt7927 && rlm6639 && !rlmLinux && tgtRsn &&
+    return tgtRfBand != MTK_RF_6G && !wantSae && ipHomeEnabled && isMt7927 && rlm6639 && !rlmLinux && tgtRsn &&
            tgtCh > 14 && heActive && chBw == 2 && !assoc20Only && !preRlmWide && !parkJoinWide &&
            !rocParkWide && !parklessOn && !chanSwitchOn && !parkRelDelayMs && !homeRenewWide &&
            mtkJoinRocSco(tgtCh, chCenter, chBw, apHtPrimary, apHtOp);
@@ -1520,7 +1520,17 @@ uint8_t *MtkWlan::assocIes(uint8_t *p, bool ht, bool &ehtOffered) {
     static const uint8_t ext2[4] = {0x30, 0x48, 0x60, 0x6c};
     *p++ = 1; *p++ = 8; memcpy(p, tgtCh > 14 ? rates5 : rates2, 8); p += 8;
     if (tgtCh <= 14) { *p++ = 50; *p++ = 4; memcpy(p, ext2, 4); p += 4; }
-    if (tgtRsn) p += mtk_rsn_ie_psk(p, tgtGroup);
+    if (tgtRsn) {
+        if (wantSae) {
+            if (!sixStationRsnLen || p + sixStationRsnLen > end) return nullptr;
+            memcpy(p, sixStationRsn, sixStationRsnLen);
+            p += sixStationRsnLen;
+        } else {
+            const size_t n = mtk_rsn_ie_psk(p, tgtGroup);
+            if (!n || p + n > end) return nullptr;
+            p += n;
+        }
+    }
     if (!ht) return p;
     *p++ = 45; *p++ = 26;                       // HT Capabilities
     uint8_t *h = p;
@@ -1598,15 +1608,16 @@ void MtkWlan::resetSae() {
 
 // Copy the complete MPDU while the DMA slot is owned. ECC work and TX are on the join tick.
 bool MtkWlan::noteSaeMgmt(const uint8_t *p, uint32_t len) {
-    if (tgtRfBand != MTK_RF_6G || !wantSae || !p || len < 62) return false;
+    if (!wantSae || !p || len < 62) return false;
     const uint32_t d1 = MtkTxObserve::u32(p + 4), d2 = MtkTxObserve::u32(p + 8);
     const uint32_t off = rxFrameOffset(d1, d2);
     if (off > len - 30 || p[off] != 0xb0) return false;
     const uint8_t *f = p + off;
+    const uint8_t responseChannel = tgtRfBand == MTK_RF_6G ? mtkSixRxPrimary(p[13]) : p[13];
     if ((d1 & (3u << 25)) || (d2 & ((3u << 23) | (1u << 7))) || (p[15] & 1) ||
         (int32_t)(ticks - saeUntil) >= 0 || !wantSae || switchPending || disconnectPending || saeAuth.phase == MTK_SAE_IDLE ||
         saeEpoch != att.epoch() || saeAttempt != att.attemptsStarted() ||
-        mtkSixRxPrimary(p[13]) != tgtCh || !tgtCh || (f[1] & 0xc7) || (f[22] & 15) ||
+        responseChannel != tgtCh || !tgtCh || (f[1] & 0xc7) || (f[22] & 15) ||
         memcmp(f + 4, mac, 6) || memcmp(f + 10, tgtBssid, 6) || memcmp(f + 16, tgtBssid, 6) ||
         le16(f + 24) != 3 || (le16(f + 26) != 1 && le16(f + 26) != 2)) return true;
     // A normal raw RXD may set bit25 while HDR_TRANS bit7 remains clear.
@@ -1674,7 +1685,7 @@ void MtkWlan::sendAuth() {
         if (!saeBeacon.owe || !sixPowerVerified || !sixRadioReady()) { joinFail(MTK_JOIN_SECURITY); return; }
         saeEpoch=att.epoch(); saeAttempt=att.attemptsStarted();
         setProperty("MtkSixOwe","open-system auth");
-    } else if (tgtRfBand == MTK_RF_6G) {
+    } else if (wantSae) {
         const auto *entry = wantSae ? saeCredentials.findFor(wantSsid, wantSsidLen, tgtBssid) : nullptr;
         if (!entry || !saeBeacon.rsneLen || !saeBeacon.rsnxeLen || entry->len != tgtSsidLen || memcmp(entry->ssid, tgtSsid, entry->len) ||
             mtk_sae_begin(&saeAuth, entry->pt, mac, tgtBssid, secRandom, this)) {
@@ -1761,6 +1772,12 @@ bool MtkWlan::joinStart(int idx) {
             cmResult(MTK_JOIN_FW_CONFIG, peer);
             return false;
         }
+    } else if (wantSae) {
+        if (!wantActive || (b.akm & MTK_AKM_SAE) == 0 || b.saeBeacon.profileError ||
+            !b.saeBeacon.rsneLen || !b.saeBeacon.rsnxeLen || !saeCredentials.findFor(wantSsid,wantSsidLen,b.bssid) ||
+            memcmp(wantBssid,b.bssid,6)) return false;
+    } else if (wantHasPmk) {
+        if (!wantActive || (b.akm & MTK_AKM_PSK) == 0 || (b.flags & MTK_BSS_MFPR)) return false;
     }
     beaconPm.reset();
     resetSae();
@@ -1876,7 +1893,7 @@ bool MtkWlan::joinStart(int idx) {
     char shown[33];
     safeSsid(tgtSsid, tgtSsidLen, shown);
     setProperty("MtkTargetSsid", shown);
-    const char *security = tgtRfBand == MTK_RF_6G ? (wantOwe ? "owe" : "wpa3-sae") : (tgtRsn ? "wpa2" : "open");
+    const char *security = wantOwe ? "owe" : wantSae ? "wpa3-sae" : tgtRsn ? "wpa2" : "open";
     // one-shot target record: band, channel, BSSID and SSID of the attempt, so a later failure can be read off alone
     char tg[128];
     snprintf(tg, sizeof(tg), "band %u ch %u bssid %02x:%02x:%02x:%02x:%02x:%02x ssid \"%s\" %s rssi %d", joinBand, tgtCh,
@@ -1976,7 +1993,7 @@ void MtkWlan::joinService() {
         }
         return;
     case 2: {                                   // authentication
-        if (tgtRfBand == MTK_RF_6G && wantSae) { serviceSae(); return; }
+        if (wantSae) { serviceSae(); return; }
         if (mgmtLen || (joinTries >= JOIN_TRIES && (int32_t)(ticks - joinPhaseEnd) >= 0))
         {
             if (sixRxPhases.active) publishSixRxPhases(mgmtLen ? "auth-reply" : "auth-timeout");
@@ -2180,7 +2197,7 @@ void MtkWlan::joinService() {
             lastTxTick = ticks;
             if (staReapplyOn) staReapplyAt = ticks + 2000;   // d85: one-shot re-apply, ~2 s after association
             if (tgtRsn) {
-                if (tgtRfBand == MTK_RF_6G) {
+                if (wantSae || (tgtRfBand == MTK_RF_6G && wantOwe)) {
                     if (!secStartSae()) { joinFail(MTK_JOIN_SECURITY); return; }
                 } else secStart();
                 att.secStart(ticks);
@@ -2313,7 +2330,8 @@ void MtkWlan::joinUp() {
     reportLink();
     char shown[33], s[96];
     safeSsid(tgtSsid, tgtSsidLen, shown);
-    const char *security = !tgtRsn ? "open" : tgtRfBand == MTK_RF_6G ? (wantOwe ? "owe, keys installed" : "wpa3-sae, keys installed") : "wpa2, keys installed";
+    const char *security = !tgtRsn ? "open" : wantOwe ? "owe, keys installed" :
+                           wantSae ? "wpa3-sae, keys installed" : "wpa2, keys installed";
     snprintf(s, sizeof(s), "W5 pass: associated to %s (ch %u, aid %u, %s)", shown, tgtCh, aid, security);
     step(s);
 }
@@ -2453,8 +2471,12 @@ int MtkWlan::cmPick() {
         if (b.ssidLen != wantSsidLen || memcmp(b.ssid, wantSsid, wantSsidLen)) continue;
         if (bssidSet && memcmp(b.bssid, wantBssid, 6)) continue;
         seen = true;
-        if ((wantSae || wantOwe) != (b.rfBand==MTK_RF_6G) ||
-            (b.rfBand==MTK_RF_6G && wantOwe!=b.saeBeacon.owe) ||
+        if (wantOwe && b.rfBand != MTK_RF_6G) continue;
+        if (wantSae && (!(b.akm & MTK_AKM_SAE) || b.saeBeacon.profileError ||
+                        !b.saeBeacon.rsneLen || !b.saeBeacon.rsnxeLen)) continue;
+        if (!wantSae && !wantOwe && b.rfBand == MTK_RF_6G) continue;
+        if (wantHasPmk && (!(b.akm & MTK_AKM_PSK) || (b.flags & MTK_BSS_MFPR))) continue;
+        if ((b.rfBand==MTK_RF_6G && wantOwe!=b.saeBeacon.owe) ||
             !bssJoinable(b,wantOwe || wantSae || wantHasPmk)) continue;
         int s = bssScore(b);
         if (best < 0 || s > bestScore) { best = i; bestScore = s; }
@@ -2667,16 +2689,41 @@ int MtkWlan::opJoinMenuSae(void *core, const mtk_join_params *p, const uint8_t p
         (p->bssid[0] & 1) || !(p->bssid[0] | p->bssid[1] | p->bssid[2] | p->bssid[3] | p->bssid[4] | p->bssid[5]))
         return -1;
     bool found = false;
+    uint32_t reject = 0;
     for (int i = 0; i < self->nBss; ++i) {
         const auto &b = self->bss[i];
         if (b.ssidLen != p->ssid_len || memcmp(b.ssid,p->ssid,b.ssidLen) || memcmp(b.bssid,p->bssid,6)) continue;
-        if (b.rfBand != MTK_RF_6G || b.saeBeacon.owe || !self->bssJoinable(b,true)) return -4;
+        const uint16_t rx80 = mtkHePeerMap(b.sixHe.capBody, b.sixHe.capLen, 18);
+        const uint16_t tx80 = mtkHePeerMap(b.sixHe.capBody, b.sixHe.capLen, 20);
+        char candidate[288];
+        snprintf(candidate, sizeof(candidate),
+                 "band %u ch %u opPrimary %u akm %u cap %04x mfpc %u mfpr %u rsn %u rsnxe %u profile %s "
+                 "heOn %u power %u bandCap %u complete %u rx80 %04x tx80 %04x targetPower %d joinable %u",
+                 b.rfBand, b.ch, b.sixOperation.primary, b.akm, b.cap,
+                 !!(b.flags & MTK_BSS_MFPC), !!(b.flags & MTK_BSS_MFPR),
+                 b.saeBeacon.rsneLen, b.saeBeacon.rsnxeLen,
+                 b.saeBeacon.profileError ? b.saeBeacon.profileError : "ok",
+                 self->heOn, self->powerOn, b.sixHe.sixBandCapSeen, mtkAssocHeCapComplete(b.sixHe),
+                 rx80, tx80, self->sixTargetPower(b.sixOperation), self->bssJoinable(b,true));
+        self->setProperty("MtkSaeMenuCandidate", candidate);
+        if (b.saeBeacon.owe) reject |= 1;
+        if (b.saeBeacon.profileError) reject |= 2;
+        if (!b.saeBeacon.rsneLen) reject |= 4;
+        if (!b.saeBeacon.rsnxeLen) reject |= 8;
+        if (!self->bssJoinable(b,true)) reject |= 16;
+        if (reject) {
+            self->setNum("MtkSaeMenuReject", reject);
+            return -4;
+        }
         found = true;
     }
-    if (!found) return -3;
+    if (!found) {
+        self->setNum("MtkSaeMenuReject", 32);
+        return -3;
+    }
     // A duplicate request for a working station must preserve its proven token.
     if (self->wantSae && self->linkUp && self->portOpen && self->joinState == 5 &&
-        self->tgtRfBand == MTK_RF_6G && self->tgtSsidLen == p->ssid_len &&
+        self->tgtSsidLen == p->ssid_len &&
         !memcmp(self->tgtSsid,p->ssid,p->ssid_len) && !memcmp(self->tgtBssid,p->bssid,6))
         return self->coreJoin(p);
     auto &credentials = self->saeCredentials;
@@ -2687,6 +2734,7 @@ int MtkWlan::opJoinMenuSae(void *core, const mtk_join_params *p, const uint8_t p
     memcpy(credentials.menu.entry.pt,pt,64);
     memcpy(credentials.menu.bssid,p->bssid,6);
     const int result = self->coreJoin(p);
+    self->setNum("MtkSaeMenuJoinRc", (uint32_t)result);
     if (result) { credentials.clearMenu(); credentials.menu = previous; }
     mtk_zero(&previous,sizeof(previous));
     return result;
@@ -2716,19 +2764,19 @@ int MtkWlan::coreJoin(const mtk_join_params *p, bool commitSixMenu) {
     }
     if ((sae || owe) && bssidGiven) {
         // A private-address teardown leaves the station idle. Its queued request still needs every admission check.
-        const bool protectHome = commitSixMenu || fiveGhzHomeUp();
-        bool found = false, lower = false;
+        bool found = false, lower = false, sixCandidate = false;
         for (int i = 0; i < nBss; ++i) {
             const auto &b = bss[i];
             if (b.ssidLen == p->ssid_len && !memcmp(b.ssid,p->ssid,b.ssidLen) && !memcmp(b.bssid,p->bssid,6)) {
-                if (b.rfBand != MTK_RF_6G) { lower = true; continue; }
-                if (!b.saeBeacon.rsneLen || owe!=b.saeBeacon.owe ||
-                    ((owe || protectHome) && !bssJoinable(b,true))) return -4;
+                sixCandidate |= b.rfBand == MTK_RF_6G;
+                lower |= b.rfBand != MTK_RF_6G;
+                if (!b.saeBeacon.rsneLen || b.saeBeacon.profileError || owe!=b.saeBeacon.owe || !bssJoinable(b,true)) return -4;
                 found = true;
             }
         }
         if (!found) return -3;
-        if (lower) return -4; // identical SSID/BSSID on different RF bands
+        if (lower && sixCandidate) return -4; // identical SSID/BSSID on different RF bands
+        const bool protectHome = sixCandidate && (commitSixMenu || fiveGhzHomeUp());
         if (protectHome) {
             if (sixMenuBusy()) return -2;
             if (sae && !saeCredentials.findFor(p->ssid, p->ssid_len, p->bssid)) return -4;

@@ -538,7 +538,7 @@ void MtkWlan::rxFrame(const uint8_t *p, uint32_t len) {
     if (off + 14 > len) { rxBadNote(4, p, len); return; }
     const uint8_t *f = p + off;
     uint32_t flen = len - off;
-    const bool six = tgtRfBand == MTK_RF_6G && joinState >= 3;
+    const bool saeLink = (wantSae || (wantOwe && saeBeacon.owe)) && joinState >= 3;
 
     if (rxd2 & (1u << 7)) {                                           // HDR_TRANS: the firmware's 802.3 decap path
         if (rxd2 & (1u << 25)) { rxBad++; return; }
@@ -546,7 +546,7 @@ void MtkWlan::rxFrame(const uint8_t *p, uint32_t len) {
         // d155: Linux accepts these (SUPPORTS_RX_DECAP_OFFLOAD). The old guard dropped EVERY translated frame
         // on an RSN link, which killed all broadcast/multicast (ARP / DHCP / mDNS): the firmware translates
         // group frames to 802.3 before DMA, so the guard also silenced every ARP answer.
-        if (six) {
+        if (saeLink) {
             const bool group = (f[0] & 1) != 0;
             if (!secSaePeer(rxd1, rxd3, group) || (!group && memcmp(f, mac, 6)) ||
                 (rxd1 & (3u << 23)) || (rxd2 & (1u << 27)) || saeProgramming) return;
@@ -630,7 +630,7 @@ void MtkWlan::rxFrame(const uint8_t *p, uint32_t len) {
     if (flen < 24) { rxBad++; return; }
     if (type == 1) return;
     if (type == 0) {
-        if (six && secSaeMgmt(f, flen, rxd1, rxd2, rxd3, decrypted, hasPn, pn)) return;
+        if (saeLink && secSaeMgmt(f, flen, rxd1, rxd2, rxd3, decrypted, hasPn, pn)) return;
         if ((sub == 8 || sub == 5) && flen >= 36 && !(f[10] & 1) && !memcmp(f + 10, f + 16, 6)) {
             bssNoteFrame(f, flen, rxRssi(p, len, rxd1), uint8_t(chf));              // beacons keep the cache fresh while associated
             return;
@@ -659,7 +659,7 @@ void MtkWlan::rxFrame(const uint8_t *p, uint32_t len) {
     if (sub & 4) return;                                              // null / no payload
     if (!(f[4] & 1) && memcmp(f + 4, mac, 6)) return;                 // unicast to another station
     bool protFrame = (f[1] & 0x40) != 0;
-    if (six && (!secSaePeer(rxd1, rxd3, f[4] & 1) || (rxd1 & (3u << 23)) ||
+    if (saeLink && (!secSaePeer(rxd1, rxd3, f[4] & 1) || (rxd1 & (3u << 23)) ||
                 (fc & 0x0403) || (f[22] & 15) || (rxd2 & (1u << 27)) || saeProgramming ||
                 (protFrame ? (!ptkInstalled || !decrypted || secMode != 4 || !hasPn ||
                               ((rxd1 >> 21) & 3u) != (f[4] & 1 ? gtkId : 0))
@@ -694,7 +694,7 @@ void MtkWlan::rxFrame(const uint8_t *p, uint32_t len) {
         return;
     }
     if (eapol) {
-        if (six && (memcmp(f + 16, tgtBssid, 6) || flen < h + 15 ||
+        if (saeLink && (memcmp(f + 16, tgtBssid, 6) || flen < h + 15 ||
                     (!protFrame && !(l[14] & 8)) || (protFrame && !pnAccept(pnSlot, pn)))) return;
         if (!group && !memcmp(f + 10, tgtBssid, 6)) {
             rxEapol++;

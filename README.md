@@ -29,8 +29,8 @@ The Wi-Fi pair has been validated on a macOS Tahoe x86_64 development system, in
 | Association | Successful automatic association after a cold boot |
 | Channel width | 20, 40, 80, and 160 MHz paths implemented, with 80 MHz and 160 MHz hardware evidence |
 | Spatial streams | 2x2 MIMO |
-| Security | WPA2-PSK and WPA3-SAE with PMF |
-| Wi-Fi bands | 5 GHz and 6 GHz verified; 2.4 GHz implemented but not release-qualified across all targets |
+| Security | WPA2-PSK, WPA3-SAE with PMF, and WPA2/WPA3 transition mode |
+| Wi-Fi bands | 2.4, 5, and 6 GHz verified. Sub-6 GHz SAE and transition mode are release-qualified on the documented target |
 | Data path | Bidirectional TCP data transfer and reconnect handling |
 | Bluetooth | MT6639/MT7925 firmware loading and handoff to the macOS Bluetooth stack |
 
@@ -40,8 +40,8 @@ EHT support does not imply every Wi-Fi 7 optional feature. The verified EHT path
 
 | Artifact | UUID | SHA-256 |
 |---|---|---|
-| `MtkWlan.kext` | `5DE6B768-085A-3824-A021-B5877CF1F6E5` | `1f33607c8b65eace224ec310e95e9c5363dcbca21a359f6077895e58ffc99205` |
-| `MtkWlanNative.kext` | `9000C2AB-BCE1-363B-8A7A-F8A14363C2A1` | `d43b14fe32ad2710d96ad5918148c29715fb4b788732b546154268fd236a58c3` |
+| `MtkWlan.kext` | `91662D01-FA3D-3841-812F-59D13BF5A4FE` | `f424e96359662ab38b4a2d433907a06ee5d78e4fbf372a57217c3a87cfdbcf92` |
+| `MtkWlanNative.kext` | `CD9324EF-CB4E-3587-AB3E-3040EBD97C90` | `b4b6d70a546b86259703f8cd4384daea0c7b30f2f17520674ce40249dc286b79` |
 
 Both Wi-Fi executables reproduce byte for byte from the committed sources when built with the documented Apple toolchain. The firmware needed by the source trees is committed as ordered chunks under `vendor-blobs`; `tools/build-all.sh` restores and verifies it automatically.
 
@@ -87,8 +87,8 @@ The hosted CI workflow validates the source and offline test suites. Hardware bu
 
 The project distinguishes hardware-verified functions, incomplete extensions, and unsupported optional features.
 
-- Verified: MT7927 infrastructure networking, scanning, EHT association, reconnect, WPA2-PSK, WPA3-SAE with PMF, and system `802.11be` reporting.
-- Implemented but not fully qualified: 2.4 GHz operation and OWE.
+- Verified: MT7927 infrastructure networking, scanning, EHT association, reconnect, WPA2-PSK, WPA3-SAE with PMF on all three bands, sub-6 GHz WPA2/WPA3 transition mode, and system `802.11be` reporting.
+- Implemented but not fully qualified: OWE.
 - Experimental: AWDL/AirDrop interface and discovery plumbing. AWDL radio packet TX/RX is not implemented.
 - Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and optional diagnostics or offload APIs.
 

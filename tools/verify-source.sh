@@ -47,6 +47,9 @@ trap 'rm -rf "$TEST_DIR"' EXIT
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   wifi/native/tests/current_ssid.cpp -o "$TEST_DIR/current-ssid"
 "$TEST_DIR/current-ssid"
+clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
+  -Iwifi/core/src wifi/core/tests/sae_sub6_profile.cpp -o "$TEST_DIR/sae-sub6-profile"
+"$TEST_DIR/sae-sub6-profile"
 
 printf 'Running Bluetooth offline tests\n'
 
