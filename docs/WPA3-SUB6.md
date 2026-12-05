@@ -35,7 +35,7 @@ The full restart produced boot `3B58B736-DA44-4069-AD4A-EB44792DE25F`. The drive
 
 ## Uplink rate-control investigation
 
-The AP survey reported approximately -87 dBm noise on the occupied 6435 MHz channel. Most other 6 GHz survey channels reported approximately -92 dBm. A temporary move to the cleaner channel 37 sub-block reproduced an association timeout, so the AP was restored to channel 97 and 160 MHz.
+The AP survey reported approximately -87 dBm noise on the occupied 6435 MHz channel. Most other 6 GHz survey channels reported approximately -92 dBm. Temporary moves to the cleaner channel 37 and channel 5 sub-blocks both reproduced SAE authentication timeouts, so the AP was restored to channel 97 and 160 MHz.
 
 Three rate-control approaches were tested and rejected:
 
