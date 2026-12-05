@@ -1123,14 +1123,15 @@ IOReturn MtkWlanNativeIf::setWCL_SET_ROAM_LOCK(apple80211_set_roam_lock *) { nat
 IOReturn MtkWlanNativeIf::setWCL_WNM_OPS(apple80211_wcl_wnm_config_t *d) { nativeCall(ctl, 'S', 628); return d ? kIOReturnSuccess : kIOReturnError; }
 IOReturn MtkWlanNativeIf::setWCL_UPDATE_FAST_LANE(apple80211_fastlane *d) { nativeCall(ctl, 'S', 635); return d ? kIOReturnSuccess : kIOReturnBadArgument; }
 
-// 0x1c6 apple80211_wcl_update_link_state: +0 bssid, +6 u8 up, +7/+8 flags, +0xc u32 down reason. Apple's driver drives its net
-// adapter's link from it; ours follows the core's association, so it is recorded.
+// 0x1c6 apple80211_wcl_update_link_state: +0 bssid, +6 u8 up, +7/+8 flags, +0xc u32 down reason. The Family uses this
+// update to bind its current-network state to the BSS the driver reported; skipping the superclass left the menu's
+// current-network identity stale even though WCL_BSS_INFO already carried the SSID.
 IOReturn MtkWlanNativeIf::setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *d) {
     nativeCall(ctl, 'S', 468);
     if (!d) return kIOReturnBadArgument;
     const uint8_t *b = (const uint8_t *)d;
     if (linkStateTraced++ < 8) nativeTrace(ctl, "wcl:link state up=%u flags=%u/%u reason=%u radio=%u", b[6], b[7], b[8], load<uint32_t>(b, 0xc), linkUp());
-    return kIOReturnSuccess;
+    return IO80211InfraInterface::setWCL_LINK_STATE_UPDATE(d);
 }
 
 IOReturn MtkWlanNativeIf::getWCL_TRAFFIC_COUNTERS(apple80211_wcl_traffic_counters *d) {
