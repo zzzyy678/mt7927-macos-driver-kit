@@ -2,6 +2,12 @@
 
 All notable repository-level changes are recorded here. Component versions are listed separately because the Wi-Fi and Bluetooth trees have independent histories.
 
+## Unreleased
+
+- Fixed online scan completion parsing so a sequence-matched `SCAN_DONE_BASIC` event is accepted by its firmware state, rather than requiring the diagnostic complete-channel count to equal the submitted channel count.
+- Retained scanned BSS entries for five minutes so 5 GHz results found during the boot sweep remain available while an RF3 station owns the shared band-1 radio.
+- Added regression coverage for valid 11-of-36 completion reports, alternate TLV order, malformed lengths, wrong sequence/state, and missing unsolicited-event flags.
+
 ## 0.1.0 - 2026-12-04
 
 - Prepared the source archive for public release.

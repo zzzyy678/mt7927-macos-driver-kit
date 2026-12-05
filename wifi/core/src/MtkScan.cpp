@@ -35,7 +35,7 @@ inline uint32_t rmacBase(int b) { return b ? 0x820f5000 : 0x820e5000; }
 inline uint32_t mibScr1(int b) { return (b ? 0x820fd000 : 0x820ed000) + 0x004; }
 inline uint32_t dmaDcr0(int b) { return b ? 0x820f7000 : 0x820e7000; }
 inline uint32_t wtbloffRscr(int b) { return (b ? 0x820f9000 : 0x820e9000) + 0x008; }
-constexpr uint32_t SCAN_SETTLE_TICKS = 500, SCAN_TIMEOUT_TICKS = 20000, BSS_AGE_TICKS = 60000;
+constexpr uint32_t SCAN_SETTLE_TICKS = 500, SCAN_TIMEOUT_TICKS = 20000, BSS_AGE_TICKS = 300000;
 constexpr int UNICMD_DEAD_AFTER = 3;           // consecutive command timeouts before the firmware counts as dead
 
 inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
@@ -1075,7 +1075,9 @@ void MtkWlan::publishSixRnr() {
     sixScan.rnrPending = false;
 }
 
-// Forget networks not seen for a minute (never the one being joined)
+// Keep menu results for five minutes (never forget the one being joined).
+// The mesh firmware cannot refresh RF5 while an RF3 station owns that radio;
+// retaining the boot sweep keeps both bands visible without disrupting RF3.
 void MtkWlan::bssAge() {
     publishSixRnr();
     for (int i = 0; i < nBss;) {

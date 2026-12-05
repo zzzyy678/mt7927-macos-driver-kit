@@ -18,12 +18,13 @@ struct MtkScanScope {
 
 struct MtkScanCache {
     static constexpr uint64_t freshMs = 30000, busyMs = 2500;
+    static constexpr uint8_t scanDoneState = 7;
     uint32_t domain = 0, previousPackets = 0;
     uint64_t sampledAt = 0, busyAt = 0, completeAt = 0;
     MtkScanScope running{}, complete{};
     mtk_scan_channel_set submitted{};
     uint8_t seq = 0, channels = 0, visited = 0;
-    uint8_t lastChannels = 0, lastVisited = 0;
+    uint8_t lastChannels = 0, lastVisited = 0, lastState = 0xff;
     bool looking = false, verified = false, lastVerified = false, sawBasic = false;
     unsigned waiting = 0, attached = 0, cached = 0;
     uint64_t cacheDue = 0;
@@ -97,13 +98,17 @@ struct MtkScanCache {
         attached = 0;
     }
     // Unified scan-done header and BASIC TLV from MT6639 nic_uni_cmd_event.h.
+    // ucCompleteChanCount is a firmware diagnostic, not a proof that the
+    // requested channel list was only partially serviced. Vendor and Linux
+    // stacks complete the scan from a sequence-matched BASIC event whose
+    // ucCurrentState is FW_SCAN_STATE_SCAN_DONE.
     void observe(const uint8_t *p, uint32_t len, uint32_t cap) {
         if (!looking || !p || len < 60 || len > cap || p[36] != 0x0e ||
             !(p[38] & 4) || (p[44] & 0x7f) != seq) return;
         const uint32_t end = 32u + uint32_t(p[32]) + (uint32_t(p[33]) << 8);
         if (end > len || end < 60) return;
         bool basic = false;
-        uint8_t count = 0;
+        uint8_t count = 0, state = 0xff;
         for (uint32_t off = 48; off < end;) {
             if (end - off < 4) return;
             const unsigned tag = unsigned(p[off]) + (unsigned(p[off + 1]) << 8);
@@ -113,18 +118,20 @@ struct MtkScanCache {
                 if (size != 12 || basic) return;
                 basic = true;
                 count = p[off + 4];
+                state = p[off + 5];
             }
             off += size;
         }
-        if (basic) {
+        if (basic && state == scanDoneState) {
             sawBasic = true;
             visited = count;
-            verified = channels && count == channels;
+            verified = true;
         }
     }
     void finish(uint64_t now, const MtkScanScope &scope, bool success) {
         lastVisited = visited;
         lastChannels = channels;
+        lastState = sawBasic ? scanDoneState : 0xff;
         lastVerified = success && looking && verified && running == scope;
         completeAt = lastVerified ? now : 0;
         complete = running;

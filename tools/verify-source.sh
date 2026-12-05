@@ -50,6 +50,12 @@ clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   -Iwifi/core/src wifi/core/tests/sae_sub6_profile.cpp -o "$TEST_DIR/sae-sub6-profile"
 "$TEST_DIR/sae-sub6-profile"
+clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
+  -Iwifi/core/src wifi/core/tests/scan_done_receipt.cpp -o "$TEST_DIR/scan-done-core"
+"$TEST_DIR/scan-done-core"
+clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
+  -Iwifi/native/src wifi/core/tests/scan_done_receipt.cpp -o "$TEST_DIR/scan-done-native"
+"$TEST_DIR/scan-done-native"
 
 printf 'Running Bluetooth offline tests\n'
 
