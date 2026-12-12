@@ -1,4 +1,4 @@
-name: Prepare source release draft
+name: Validate release tag
 
 on:
   push:
@@ -6,10 +6,10 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -20,27 +20,8 @@ jobs:
         with:
           python-version: "3.x"
       - name: Check tag and source
+        shell: bash
         run: |
           version=$(cat VERSION)
           test "$GITHUB_REF_NAME" = "v$version"
           make verify
-          make package
-      - name: Create release draft
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(cat VERSION)
-          archive="dist/mt7927-macos-driver-kit-$version.tar.gz"
-          notes="docs/releases/$GITHUB_REF_NAME.md"
-          flags=(--draft --verify-tag)
-          if [[ "$version" == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          if [[ -f "$notes" ]]; then
-            flags+=(--notes-file "$notes")
-          else
-            flags+=(--generate-notes)
-          fi
-          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
-            --title "MT7927 / MT6639 Driver Kit $GITHUB_REF_NAME" "${flags[@]}"

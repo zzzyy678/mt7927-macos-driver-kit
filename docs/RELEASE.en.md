@@ -29,9 +29,9 @@
    make -C "$review_dir/mt7927-macos-driver-kit-$version" verify
    ```
 
-## Create a GitHub draft
+## Publish the kext bundles
 
-Tag the reviewed candidate commit after source and unpacked-archive validation passes. Pushing that specific tag triggers source validation, packaging, and creation of a GitHub Release draft. Versions with a prerelease suffix are marked as prereleases. A maintainer reviews the notes and attachments in the draft before choosing when to publish.
+Tag the reviewed candidate commit after source and unpacked-archive validation passes. The tag workflow checks the version and source. Build the release asset locally on macOS. Put `MtkWlan.kext`, `MtkWlanNative.kext`, and the standard `MtkBt.kext` in one ZIP, then record its SHA-256 in the prerelease notes. See [Build and install](INSTALL.en.md) for output paths and load order.
 
 ```sh
 tag="v$(cat VERSION)"
@@ -41,4 +41,4 @@ git push origin "refs/tags/$tag"
 
 ## Distribution contents
 
-The archive includes driver source, build tooling, documentation, notices, and the existing firmware chunks. Compiled kexts, EFI files, debug outputs, and raw field logs stay in the development environment. Review the hashes, [firmware provenance, and component terms](../NOTICE.md) before distributing the archive externally. Earlier commits contained lab network identifiers. Review repository history separately before changing visibility.
+The source archive supports offline validation and builds. The release ZIP contains three compiled kext bundles. EFI files, debug outputs, and raw field logs stay in the development environment. Review the hashes, [firmware provenance, and component terms](../NOTICE.md) before distributing the archive externally. Earlier commits contained lab network identifiers. Review repository history separately before changing visibility.

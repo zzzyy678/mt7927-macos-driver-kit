@@ -25,7 +25,7 @@ Bluetooth field checks covered firmware loading and controller enumeration. Blue
 
 ## Build
 
-Build with Git, Python 3, and Xcode. The verified combination uses **macOS SDK 27.2 for Wi-Fi and macOS SDK 26.5 for Bluetooth**. Use [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases) for published source tags or clone the candidate branch below. Replace the SDK path with the one on your build machine.
+Build with Git, Python 3, and Xcode. The verified combination uses **macOS SDK 27.2 for Wi-Fi and macOS SDK 26.5 for Bluetooth**. Get prebuilt kext bundles from [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases), or clone the candidate branch below to build from source. Replace the SDK path with the one on your build machine.
 
 ```sh
 git clone --branch field/2026-12-12-baseline https://github.com/zzzyy678/mt7927-macos-driver-kit.git

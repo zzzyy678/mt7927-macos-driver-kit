@@ -7,7 +7,7 @@ All notable repository-level changes are recorded here. Component versions are l
 ## 0.2.0-rc.1 · Source preview
 
 - Added Chinese-first documentation and parallel English guides for build, compatibility, installation, testing, and release.
-- Configured source verification on branch pushes and added an unpacked-archive check to CI. Tag builds create a release draft after validating the source package.
+- Configured source verification on branch pushes and added an unpacked-archive check to CI. Tag builds validate the source. Prerelease assets contain locally compiled kext bundles.
 
 - Synchronized the December Wi-Fi field baseline, including bounded partial scans and firmware scan receipts, same-channel grant renewal, stricter broadcast-name evidence, and preservation of EHT during a 5 GHz SAE association comeback.
 - Added the December field evidence, build provenance, and remaining receive-stall and 6 GHz verification work. Removed lab-specific Wi-Fi diagnostic identifiers from the shared sources.

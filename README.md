@@ -25,7 +25,7 @@
 
 ## 构建
 
-构建需要 Git、Python 3 和 Xcode。已验证的组合是 **Wi-Fi 使用 macOS SDK 27.2，蓝牙使用 macOS SDK 26.5**。可从 [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases) 获取已发布标签的源码，或按下方命令检出候选分支。将变量改为本机的 26.5 SDK 路径。
+构建需要 Git、Python 3 和 Xcode。已验证的组合是 **Wi-Fi 使用 macOS SDK 27.2，蓝牙使用 macOS SDK 26.5**。预编译 kext 可从 [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases) 获取。自行构建可按下方命令检出候选分支。将变量改为本机的 26.5 SDK 路径。
 
 ```sh
 git clone --branch field/2026-12-12-baseline https://github.com/zzzyy678/mt7927-macos-driver-kit.git
