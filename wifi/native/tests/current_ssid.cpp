@@ -5,11 +5,11 @@
 #include <cstdint>
 
 int main() {
-    const uint8_t named[] = {'X', 'R', '1', '7', '1', '0', 'G', '-', '6', 'G'};
+    const uint8_t named[] = {'T', 'e', 's', 't', '-', '6', 'G'};
     const uint8_t empty[1] = {};
     const uint8_t zero[] = {0, 0, 0, 0};
     uint8_t longName[33] = {1};
-    const uint8_t broadcast[] = {0, sizeof(named), 'X', 'R', '1', '7', '1', '0', 'G', '-', '6', 'G'};
+    const uint8_t broadcast[] = {0, sizeof(named), 'T', 'e', 's', 't', '-', '6', 'G'};
     const uint8_t hiddenBeacon[] = {0, 0};
 
     assert(mtkWclSsid::usable(named, sizeof(named)));

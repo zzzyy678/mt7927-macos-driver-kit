@@ -51,7 +51,7 @@ clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   wifi/native/tests/current_ssid.cpp -o "$TEST_DIR/current-ssid"
 "$TEST_DIR/current-ssid"
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
-  -Iwifi/native/integrated/src wifi/native/tests/phy_switch.cpp -o "$TEST_DIR/phy-switch"
+  -Iwifi/native/tests/compat -Iwifi/native/integrated/src wifi/native/tests/phy_switch.cpp -o "$TEST_DIR/phy-switch"
 "$TEST_DIR/phy-switch"
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   -Iwifi/core/src wifi/core/tests/sae_sub6_profile.cpp -o "$TEST_DIR/sae-sub6-profile"
