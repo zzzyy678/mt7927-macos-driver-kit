@@ -2,14 +2,14 @@
 
 [简体中文](README.md) · **English**
 
-[![Source validation](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg?branch=field%2F2026-12-12-baseline)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
+[![Source validation](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
 [![License and notices](https://img.shields.io/badge/License-ISC%20%2B%20component%20terms-blue.svg)](NOTICE.md)
 
 MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64 macOS**. The Wi-Fi driver pairs a hardware-facing Core with a Native component that connects it to the macOS Wi-Fi stack.
 
 > **0.2.0-rc.1 · Source preview**
 >
-> This branch builds locally and runs offline tests. The shared source removes two site-specific diagnostics and produces new executable UUIDs and hashes. Hardware qualification of the shared binaries is pending. The table below records results from the original field binaries. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
+> The mainline source builds locally and runs offline tests. The shared source removes two site-specific diagnostics and produces new executable UUIDs and hashes. Hardware qualification of the shared binaries is pending. The table below records results from the original field binaries. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
 
 ## Hardware observations
 
@@ -25,10 +25,10 @@ Bluetooth field checks covered firmware loading and controller enumeration. Blue
 
 ## Build
 
-Build with Git, Python 3, and Xcode. The verified combination uses **macOS SDK 27.2 for Wi-Fi and macOS SDK 26.5 for Bluetooth**. Get prebuilt kext bundles from [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases), or clone the candidate branch below to build from source. Replace the SDK path with the one on your build machine.
+Build with Git, Python 3, and Xcode. The verified combination uses **macOS SDK 27.2 for Wi-Fi and macOS SDK 26.5 for Bluetooth**. Get prebuilt kext bundles from [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases), or clone the repository below to build from source. Replace the SDK path with the one on your build machine.
 
 ```sh
-git clone --branch field/2026-12-12-baseline https://github.com/zzzyy678/mt7927-macos-driver-kit.git
+git clone https://github.com/zzzyy678/mt7927-macos-driver-kit.git
 cd mt7927-macos-driver-kit
 make verify
 BT_SDK_ROOT=/path/to/MacOSX26.5.sdk make build

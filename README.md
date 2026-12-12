@@ -2,14 +2,14 @@
 
 **简体中文** · [English](README.en.md)
 
-[![源码校验](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg?branch=field%2F2026-12-12-baseline)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
+[![源码校验](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
 [![许可与声明](https://img.shields.io/badge/License-ISC%20%2B%20component%20terms-blue.svg)](NOTICE.md)
 
 适用于 **x86_64 macOS** 的 MediaTek MT7927 Wi-Fi 7 与 MT6639 / MT7925 蓝牙驱动源码。Wi-Fi 由底层 Core 和接入 macOS Wi-Fi 系统的 Native 组件组成。
 
 > **0.2.0-rc.1 · 源码预览**
 >
-> 本分支可在本地构建并运行离线测试。当前源码移除了两项绑定现场网络的诊断，生成的构件有新的 UUID 和哈希，仍待实机复验。下表记录的是原实测构件的结果。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
+> 主线源码可在本地构建并运行离线测试。当前源码移除了两项绑定现场网络的诊断，生成的构件有新的 UUID 和哈希，仍待实机复验。下表记录的是原实测构件的结果。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
 
 ## 实机记录
 
@@ -25,10 +25,10 @@
 
 ## 构建
 
-构建需要 Git、Python 3 和 Xcode。已验证的组合是 **Wi-Fi 使用 macOS SDK 27.2，蓝牙使用 macOS SDK 26.5**。预编译 kext 可从 [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases) 获取。自行构建可按下方命令检出候选分支。将变量改为本机的 26.5 SDK 路径。
+构建需要 Git、Python 3 和 Xcode。已验证的组合是 **Wi-Fi 使用 macOS SDK 27.2，蓝牙使用 macOS SDK 26.5**。预编译 kext 可从 [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases) 获取。自行构建可按下方命令检出主线。将变量改为本机的 26.5 SDK 路径。
 
 ```sh
-git clone --branch field/2026-12-12-baseline https://github.com/zzzyy678/mt7927-macos-driver-kit.git
+git clone https://github.com/zzzyy678/mt7927-macos-driver-kit.git
 cd mt7927-macos-driver-kit
 make verify
 BT_SDK_ROOT=/path/to/MacOSX26.5.sdk make build

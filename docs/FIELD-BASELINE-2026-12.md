@@ -1,6 +1,6 @@
 # December 2026 MT7927 field baseline
 
-This branch preserves the Wi-Fi work through the rollback reference `098233C3 / D0128619`. The shared source disables one site-specific TX diagnostic and removes one site-specific Native beacon diagnostic. It builds separately from the field binaries and has not been loaded on the target. [Build identities](SOURCE-REPRODUCIBILITY.md)
+The repository source preserves the Wi-Fi work through the rollback reference `098233C3 / D0128619`. The shared source disables one site-specific TX diagnostic and removes one site-specific Native beacon diagnostic. It builds separately from the field binaries and has not been loaded on the target. [Build identities](SOURCE-REPRODUCIBILITY.md)
 
 ## Hardware evidence
 
@@ -18,6 +18,6 @@ The AP did not show an active 6 GHz BSS in the December 12 read-only checks. A r
 
 The macOS baseline showed a 2.307-second 5 GHz downlink gap while uplink, Ethernet, association, firmware generation and channel grant remained in place. The RX FIFO overflow counter increased while data-ring progress stopped. RX later resumed on the same association. The stall preceded a nearby ordinary scan, and the causal role of the scan in recovery is unresolved.
 
-A paired scan-reservation build with the reservation disabled started normally and completed 5→2.4→5 GHz switching. A separate Native observation build lost its 5 GHz link after auto-join. A later sample from the same boot showed one firmware reload, with the ordering of the initial loss and reload unknown. Ethernet recovery restored the reference pair. Neither experiment is included in this branch. Native successfully sent scan completions in the sampled window, but those notifications did not carry a request identifier that could tie them to a particular macOS scan consumer.
+A paired scan-reservation build with the reservation disabled started normally and completed 5→2.4→5 GHz switching. A separate Native observation build lost its 5 GHz link after auto-join. A later sample from the same boot showed one firmware reload, with the ordering of the initial loss and reload unknown. Ethernet recovery restored the reference pair. Both experiments remain in the field research records. Native successfully sent scan completions in the sampled window, but those notifications did not carry a request identifier that could tie them to a particular macOS scan consumer.
 
 The [upstream Linux report](https://github.com/jetm/mediatek-mt7927-dkms/issues/112) concerns a different host driver and test setup. Offline IRQ-mask review produced a candidate that separates RX-done bits from the MT7927 TX-completion mask. A full Linux kernel module build, an A/B run with the reported hotspot, and the cause of the Linux receive stall remain unverified.

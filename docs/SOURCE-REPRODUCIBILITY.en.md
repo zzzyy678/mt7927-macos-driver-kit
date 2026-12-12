@@ -21,7 +21,7 @@
 
 </details>
 
-The original field binaries were rebuilt byte for byte before this branch was prepared. The current source disables a lab gateway diagnostic and removes a Native scan diagnostic tied to the lab AP. The resulting binaries have been rebuilt locally and are awaiting hardware load and qualification. [Field report](FIELD-BASELINE-2026-12.md)
+The original field binaries were rebuilt byte for byte before the shared source was prepared. The current source disables a lab gateway diagnostic and removes a Native scan diagnostic tied to the lab AP. The resulting binaries have been rebuilt locally and are awaiting hardware load and qualification. [Field report](FIELD-BASELINE-2026-12.md)
 
 ## Verified build environment
 
