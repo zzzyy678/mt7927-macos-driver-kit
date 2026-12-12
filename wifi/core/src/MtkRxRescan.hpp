@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: ISC
+#pragma once
+#include "MtkRxWatch.h"
+#include "MtkScanCache.hpp"
+
+// One recovery transaction per live RF3 association. A bounded home scan
+// can precede the ordinary scan. Only the MAIN watchdog can authorize a reload.
+struct MtkRxRescan {
+    struct Owner {
+        MtkScanScope scope{};
+        uint64_t grant = 0;
+        uint32_t firmware = 0, attempt = 0;
+        uint8_t token = 0;
+        uint32_t keyInstalls = 0;
+
+        bool sameAssociation(const Owner &other) const {
+            return scope == other.scope && firmware == other.firmware &&
+                   attempt == other.attempt && keyInstalls == other.keyInstalls;
+        }
+
+        bool operator==(const Owner &other) const {
+            return sameAssociation(other) && grant == other.grant && token == other.token;
+        }
+    };
+
+    enum Phase : uint8_t { Idle, Scanning, Proving, Restored, NoReceipt, NoRx, OwnerChanged, Rejected };
+    static constexpr uint64_t scanMs = 20000, proofMs = 3000;
+    static constexpr uint32_t keyTxGuardTicks = 100;
+
+    struct EchoWatch {
+        struct Sample {
+            uint64_t ms, peer, wide, mcu;
+            uint32_t delivered, requests;
+            uint32_t acked = 0;
+            uint64_t scanStart = 0;
+            uint64_t beaconMs = 0;
+            uint16_t beaconTu = 0;
+            uint32_t survey = 0;
+        };
+        enum Trigger { None, Echo, ExpiredBulk, BeaconLoss, HeavyBeaconLoss };
+        static constexpr uint64_t freezeMs = 6000, sampleGapMs = 2500, bulkAgeMs = 20000;
+        static constexpr uint64_t expiredQuietMs = 2500, expiredBulkAgeMs = 7000;
+        static constexpr uint64_t heavyBurstAgeMs = 2000, earlyQuietMs = 300, mcuWitnessAgeMs = 400;
+        static constexpr unsigned earlyMissedBeacons = 3;
+        Owner owner{};
+        Sample previous{}, quietFrom{};
+        uint64_t bulkAt = 0, lastRequestAt = 0;
+        uint64_t expiredBurstAt = 0, lastDeliveryAt = 0;
+        uint64_t beaconCadenceAt = 0, witnessedBurstAt = 0, heavyBurstAt = 0;
+        uint64_t lastMcuAt = 0;
+        bool sampled = false, quiet = false;
+        bool expiredEligible = false, previousEligible = false, previousWitness = false;
+        bool usedEarlyThreshold = false;
+
+        // Once a bidirectional bulk and an advancing home-beacon cadence have
+        // armed the loss detector, the caller may sample it more frequently.
+        // Do not arm this path from an idle link, a different association, or
+        // an RF3/renewal transition.
+        bool fastPollEligible(const Owner &current, bool monitoring, bool activeHome,
+                              bool renewalStable) const {
+            return monitoring && activeHome && renewalStable && sampled &&
+                   current == owner && witnessedBurstAt != 0;
+        }
+
+        bool liveLossSampleDue(uint64_t now) const {
+            const uint64_t beaconUs = uint64_t(previous.beaconTu) * 1024;
+            return now > previous.ms && heavyBurstAt && now - heavyBurstAt <= heavyBurstAgeMs &&
+                   beaconUs && previous.beaconTu <= 150 && previous.beaconMs &&
+                   now - lastDeliveryAt >= earlyQuietMs &&
+                   (now - previous.beaconMs) * 1000 >= earlyMissedBeacons * beaconUs;
+        }
+
+        bool mcuProgressDuringGap(uint64_t now) const {
+            return lastMcuAt > lastDeliveryAt && now - lastMcuAt <= mcuWitnessAgeMs;
+        }
+
+        Trigger observe(const Owner &current, const Sample &sample, bool mayStart, bool expiredHome = false,
+                        bool witnessHome = false, bool earlierLiveLoss = false) {
+            // Renewal cooldown gates recovery, while the verified home radio
+            // can still establish a fresh beacon and peer-data history.
+            const bool mayWitness = mayStart || witnessHome;
+            if (!sampled || !(current == owner) || sample.ms <= previous.ms ||
+                sample.ms - previous.ms > sampleGapMs) {
+                *this = {};
+                owner = current;
+                previous = sample;
+                sampled = true;
+                expiredEligible = expiredHome && mayStart;
+                previousEligible = mayStart;
+                previousWitness = mayWitness;
+                return None;
+            }
+            const Sample old = previous;
+            previous = sample;
+            const bool bulk = sample.wide >= old.wide && sample.wide - old.wide >= 64 &&
+                              uint32_t(sample.delivered - old.delivered) >= 64;
+            if (bulk) bulkAt = sample.ms;
+            const bool received = sample.peer != old.peer || sample.delivered != old.delivered;
+            if (received) lastDeliveryAt = sample.ms;
+            if (sample.mcu > old.mcu) lastMcuAt = sample.ms;
+            const bool bidirectional = bulk && sample.peer >= old.peer && sample.peer - old.peer >= 64 &&
+                                       sample.acked - old.acked >= 4u && sample.mcu > old.mcu;
+            const bool sameRadio = sample.scanStart == old.scanStart && sample.survey == old.survey;
+            const uint64_t beaconUs = uint64_t(sample.beaconTu) * 1024;
+            if (!mayWitness || !previousWitness || !sameRadio || !beaconUs || sample.beaconTu != old.beaconTu ||
+                !old.beaconMs || sample.beaconMs < old.beaconMs || sample.beaconMs > sample.ms) {
+                beaconCadenceAt = witnessedBurstAt = heavyBurstAt = 0;
+            } else {
+                // Require actual advancing home beacons before arming. A long
+                // gap in a cache entry alone cannot diagnose loss of the radio.
+                if (sample.beaconMs > old.beaconMs) {
+                    if (old.ms >= old.beaconMs && (old.ms - old.beaconMs) * 1000 <= 4 * beaconUs)
+                        beaconCadenceAt = sample.beaconMs;
+                    // One trailing beacon can arrive just after the last data in a burst.
+                    // Beacons which keep arriving on an idle link disarm the detector.
+                    if (!received && sample.beaconMs > lastDeliveryAt &&
+                        (sample.beaconMs - lastDeliveryAt) * 1000 > 2 * beaconUs)
+                        witnessedBurstAt = heavyBurstAt = 0;
+                }
+                if (bidirectional && beaconCadenceAt && sample.ms - beaconCadenceAt <= sampleGapMs) {
+                    witnessedBurstAt = sample.ms;
+                    if (sample.ms - old.ms <= 500 && sample.peer - old.peer >= 512 &&
+                        uint32_t(sample.delivered - old.delivered) >= 512) heavyBurstAt = sample.ms;
+                }
+            }
+            previousEligible = mayStart;
+            previousWitness = mayWitness;
+            if (witnessedBurstAt && sample.ms - witnessedBurstAt > expiredBulkAgeMs)
+                witnessedBurstAt = heavyBurstAt = 0;
+            // On a confirmed high-volume link, act sooner when both protected
+            // peer data and the established home-beacon cadence disappear.
+            const bool busyLoss = !expiredHome && sample.beaconTu <= 150 && heavyBurstAt &&
+                                  sample.ms - heavyBurstAt <= heavyBurstAgeMs;
+            // The MCU must advance during the peer-data gap. It can go a
+            // short interval without another completion after doing so.
+            const bool earlyLoss = busyLoss && earlierLiveLoss && mcuProgressDuringGap(sample.ms);
+            const uint64_t quietMs = earlyLoss ? earlyQuietMs : busyLoss ? 450 : 1000;
+            const unsigned missedBeacons = earlyLoss ? earlyMissedBeacons : busyLoss ? 4 : 12;
+            if (mayStart && witnessedBurstAt && !received && sample.beaconMs == old.beaconMs &&
+                sample.ms - lastDeliveryAt >= quietMs &&
+                (sample.ms - sample.beaconMs) * 1000 >= missedBeacons * beaconUs) {
+                usedEarlyThreshold = earlyLoss;
+                witnessedBurstAt = heavyBurstAt = expiredBurstAt = 0;
+                return busyLoss ? HeavyBeaconLoss : BeaconLoss;
+            }
+
+            // A TCP receiver may send nothing once its downlink stops. After
+            // a proven bidirectional burst on an expired grant, use the first
+            // sustained pause to renew it. Even a completed transfer can cause
+            // one renewal of that expired grant. Never release a live lease here.
+            const bool eligible = mayStart && expiredHome;
+            if (!eligible || !expiredEligible || !sameRadio) {
+                expiredBurstAt = 0;
+            } else if (bidirectional) {
+                expiredBurstAt = sample.ms;
+            }
+            expiredEligible = eligible;
+            if (expiredBurstAt && sample.ms - expiredBurstAt > expiredBulkAgeMs) expiredBurstAt = 0;
+            if (expiredBurstAt && !received && sample.ms - lastDeliveryAt >= expiredQuietMs) {
+                expiredBurstAt = 0;
+                return ExpiredBulk;
+            }
+
+            if (!mayStart || !bulkAt || sample.ms - bulkAt > bulkAgeMs || received) {
+                quiet = false;
+                return None;
+            }
+            if (!quiet) {
+                quietFrom = sample;
+                lastRequestAt = sample.ms;
+                quiet = true;
+            }
+            if (sample.requests != old.requests) lastRequestAt = sample.ms;
+            if (sample.ms - lastRequestAt > sampleGapMs) {
+                quiet = false;
+                return None;
+            }
+            if (sample.ms - quietFrom.ms >= freezeMs && sample.mcu > quietFrom.mcu &&
+                uint32_t(sample.requests - quietFrom.requests) >= 3) return Echo;
+            return None;
+        }
+    };
+
+    Owner owner{};
+    mtk_rxwatch reloadDecision{};
+    uint64_t started = 0, deadline = 0, peerBefore = 0, lastPeer = 0;
+    uint64_t returnMs = 0, peerAtReturn = 0;
+    uint32_t rxAtReturn = 0;
+    uint32_t rxBefore = 0, lastRx = 0, attempts = 0;
+    uint8_t seq = 0, proofWindows = 0;
+    Phase phase = Idle;
+    int command = 0;
+    bool deferred = false, fromMainWatchdog = false, fromBeaconLoss = false;
+    bool homeOnly = false, homeTerminal = false, cancelTried = false;
+
+    bool pending() const { return phase == Scanning || phase == Proving; }
+    static bool ipv4EchoRequest(const uint8_t *ip, uint32_t size) {
+        if (size < 28 || (ip[0] >> 4) != 4 || ip[9] != 1 || (ip[6] & 0x3f) || ip[7] ||
+            !ip[16] || ip[16] == 127 || ip[16] >= 224) return false;
+        const uint32_t header = (ip[0] & 15u) * 4;
+        const uint32_t total = (uint32_t(ip[2]) << 8) | ip[3];
+        return header >= 20 && total >= header + 8 && total <= size &&
+               ip[header] == 8 && ip[header + 1] == 0;
+    }
+    static bool recentKeyTx(int32_t slot, uint32_t queuedAt, uint32_t now) {
+        // SAE uses its own M4 receipt. The legacy slot index can stay set
+        // after authorization, so it only tells us when EAPOL was queued.
+        return slot >= 0 && now - queuedAt < keyTxGuardTicks;
+    }
+    bool available(const Owner &candidate) const {
+        return !deferred && (!attempts || owner.firmware != candidate.firmware || owner.attempt != candidate.attempt);
+    }
+
+    bool restoredOn(const Owner &candidate) const {
+        return !deferred && phase == Restored && owner == candidate;
+    }
+
+    void begin(const Owner &candidate, const mtk_rxwatch *decision, uint64_t now,
+               uint32_t rx, uint64_t peer, bool missedBeacons = false, bool tryHome = false) {
+        owner = candidate;
+        fromMainWatchdog = decision != nullptr;
+        fromBeaconLoss = missedBeacons;
+        homeOnly = tryHome && missedBeacons && !decision;
+        homeTerminal = cancelTried = false;
+        reloadDecision = decision ? *decision : mtk_rxwatch{};
+        phase = Scanning;
+        started = now;
+        deadline = now + scanMs;
+        lastRx = rxBefore = rx;
+        lastPeer = peerBefore = peer;
+        returnMs = 0;
+        seq = proofWindows = 0;
+        command = 0;
+        deferred = true;
+        ++attempts;
+    }
+
+    void complete(uint8_t completedSeq, uint64_t now, bool matched, uint32_t rx, uint64_t peer,
+                  bool terminal = false) {
+        if (phase != Scanning || seq != completedSeq) return;
+        if (homeOnly) homeTerminal = matched || terminal;
+        if (!matched) { phase = NoReceipt; return; }
+        progress(rx, peer);
+        if (fromBeaconLoss) {
+            // A sweep can deliver data on a dwell and lose it at SCAN_DONE.
+            // Start both delivery windows again at the matching return.
+            returnMs = now;
+            lastRx = rxAtReturn = rx;
+            lastPeer = peerAtReturn = peer;
+            proofWindows = 0;
+        }
+        deadline = now + proofMs;
+        phase = proofWindows >= 2 ? Restored : Proving;
+    }
+
+    bool retryFull(const Owner &current, uint64_t now, uint32_t rx, uint64_t peer,
+                   uint64_t beaconMs, uint32_t beaconIntervalMs) {
+        if (!deferred || !homeOnly || !homeTerminal || !(owner == current) ||
+            (phase != NoRx && phase != NoReceipt)) return false;
+        const uint64_t proofStart = returnMs ? returnMs : started;
+        const bool gotData = returnMs ? rx != rxAtReturn && peer > peerAtReturn : delivered(rx, peer);
+        if (gotData && beaconMs > proofStart && beaconMs <= now &&
+            now - beaconMs <= uint64_t(beaconIntervalMs) * 4) return false;
+        homeOnly = false;
+        phase = Scanning;
+        started = now;
+        deadline = now + scanMs;
+        returnMs = 0;
+        lastRx = rx;
+        lastPeer = peer;
+        seq = proofWindows = 0;
+        return true;
+    }
+
+    bool returnedTo(const Owner &current) {
+        if (!deferred || !homeOnly || phase != Scanning || !owner.sameAssociation(current) ||
+            current.grant != owner.grant + 1 || current.token == owner.token) return false;
+        owner = current;
+        return true;
+    }
+
+    void observe(uint64_t now, bool sameOwner, uint32_t rx, uint64_t peer, uint64_t beaconMs = 0,
+                 uint32_t beaconIntervalMs = 0) {
+        if (!sameOwner) { phase = OwnerChanged; return; }
+        if (!pending()) return;
+        progress(rx, peer);
+        const bool returnedBeacon = beaconMs > returnMs && beaconMs <= now &&
+            (!homeOnly || (beaconIntervalMs && now - beaconMs <= uint64_t(beaconIntervalMs) * 4));
+        if (phase == Proving && proofWindows >= 2 &&
+            (!fromBeaconLoss || returnedBeacon)) { phase = Restored; return; }
+        if (now >= deadline) phase = phase == Scanning ? NoReceipt : NoRx;
+    }
+
+    bool delivered(uint32_t rx, uint64_t peer) const { return rx != rxBefore && peer > peerBefore; }
+
+    bool lostOnReturn(const Owner &current, uint32_t rx, uint64_t peer, uint64_t beaconMs) const {
+        return !deferred && phase == NoRx && fromBeaconLoss && owner == current && returnMs &&
+               delivered(rxAtReturn, peerAtReturn) && rx == rxAtReturn && peer == peerAtReturn &&
+               beaconMs < returnMs;
+    }
+
+    // Even a short burst of real delivery disproves the old frozen-ring
+    // decision. A later stall must earn a fresh watchdog decision.
+    bool shouldReload(bool sameOwner, bool scanRunning, uint32_t rx, uint64_t peer) const {
+        return fromMainWatchdog && (phase == NoReceipt || phase == NoRx) &&
+               sameOwner && !scanRunning && !delivered(rx, peer);
+    }
+
+private:
+    void progress(uint32_t rx, uint64_t peer) {
+        if (rx == lastRx || peer <= lastPeer) return;
+        lastRx = rx;
+        lastPeer = peer;
+        if (proofWindows < 2) ++proofWindows;
+    }
+};

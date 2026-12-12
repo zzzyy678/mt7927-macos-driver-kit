@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: ISC
 #include "MtkScanCache.hpp"
+#ifdef MTK_CORE_SCAN_RECEIPT
+#include "MtkRoc.hpp"
+#include "MtkSixScan.hpp"
+#endif
 
 #include <cassert>
 #include <cstdint>
@@ -50,6 +54,17 @@ void observeValid(const std::vector<uint8_t> &p, uint8_t expectedCount) {
     assert(cache.lastVerified);
     assert(cache.completeAt == 1000);
     assert(cache.fresh(1001, scope()));
+#ifdef MTK_CORE_SCAN_RECEIPT
+    cache.physicalDoneMs = 900;
+    assert(cache.justCovered(1001, scope()) == (expectedCount == 36));
+    assert(cache.recentlyFinished(1001, scope()));
+    assert(!cache.recentlyFinished(4900, scope()));
+    assert(!cache.justCovered(7000, scope()));
+    auto moved = scope();
+    ++moved.domain;
+    assert(!cache.justCovered(1001, moved));
+    assert(!cache.recentlyFinished(1001, moved));
+#endif
 }
 
 void reject(const std::vector<uint8_t> &p) {
@@ -61,9 +76,103 @@ void reject(const std::vector<uint8_t> &p) {
     assert(cache.completeAt == 0);
     assert(!cache.fresh(1001, scope()));
 }
+
+#ifdef MTK_CORE_SCAN_RECEIPT
+void returnFiveHome() {
+    const MtkHomeGrantGeometry narrow{6, 6, 149, 0, 0, 149};
+    const MtkHomeGrantGeometry eighty{6, 6, 149, 0, 1, 155};
+    const MtkHomeGrantGeometry offset{6, 6, 149, 1, 1, 155};
+    const MtkHomeGrantGeometry wider{6, 6, 149, 0, 2, 155};
+    assert(narrow.matchesFiveHome(6, 6, 149, 155));
+    assert(eighty.matchesFiveHome(6, 6, 149, 155));
+    assert(!eighty.matchesFiveHome(5, 6, 149, 155));
+    assert(!eighty.matchesFiveHome(6, 5, 149, 155));
+    assert(!eighty.matchesFiveHome(6, 6, 153, 155));
+    assert(!eighty.matchesFiveHome(6, 6, 149, 42));
+    assert(!eighty.matchesFiveHome(6, 6, 149, 0));
+    assert(!offset.matchesFiveHome(6, 6, 149, 155));
+    assert(!wider.matchesFiveHome(6, 6, 149, 155));
+}
+#endif
 } // namespace
 
 int main() {
+#ifdef MTK_CORE_SCAN_RECEIPT
+    MtkSixPassiveCoverage visits{};
+    const uint64_t firstGroup = 0x7;
+    const uint64_t secondGroup = uint64_t(1) << 58;
+    const uint64_t requested = firstGroup | secondGroup;
+    visits.remember(scope(), firstGroup, 1000, 0xfffffffeu);
+    assert(visits.freshChannels(scope(), requested, 1100) == firstGroup);
+    visits.remember(scope(), secondGroup, 2000, 31);
+    assert(visits.freshChannels(scope(), requested, 2100) == requested);
+    assert(visits.freshChannels(scope(), requested, 31000) == secondGroup);
+    assert(!visits.freshChannels(scope(), requested | (uint64_t(1) << 59), 2100));
+    assert(visits.witnessed(1, 0xfffffffeu, 2100) && visits.witnessed(1, 1, 2100));
+    assert(!visits.witnessed(1, 0xfffffffdu, 2100) && !visits.witnessed(2, 1, 2100));
+    assert(!visits.witnessed(233, 30, 2100) && visits.witnessed(233, 31, 2100));
+    auto other = scope();
+    ++other.link;
+    assert(!visits.freshChannels(other, requested, 2100));
+    visits.remember(other, secondGroup, 2200, 32);
+    assert(visits.freshChannels(other, requested, 2300) == secondGroup);
+    assert(!visits.freshChannels(scope(), secondGroup, 2300));
+
+    MtkScanCache passive;
+    passive.partial.scope = scope();
+    passive.partial.sixGroup = requested;
+    passive.sixPassive.remember(scope(), firstGroup, 1000, 21);
+    assert(passive.missingNamedSixChannels(30000, true) == secondGroup);
+    assert(passive.missingNamedSixChannels(30000, false) == requested);
+    passive.partial.namedSixVisited = secondGroup;
+    passive.sixPassive.remember(scope(), secondGroup, 30500, 25);
+    assert(!passive.missingNamedSixChannels(30500, true));
+    assert(passive.missingNamedSixChannels(30500, false) == firstGroup);
+    // Coverage that expires during the request is visited again. The verified
+    // segment from this same request need not be repeated.
+    assert(passive.missingNamedSixChannels(31000, true) == firstGroup);
+    const uint64_t next = MtkSixScan::firstGroup(requested);
+    assert(next == firstGroup && MtkSixScan::firstGroup(requested & ~next) == secondGroup);
+    assert(MtkSixScan::firstGroup(0) == 0);
+
+    MtkScanCache::Partial bounded;
+    assert(bounded.completed(true, 0, 3));
+    bounded.requireCoverage = true;
+    assert(!bounded.completed(false, 11, 11));
+    assert(!bounded.completed(true, 10, 11));
+    assert(!bounded.completed(true, 0, 0));
+    assert(bounded.completed(true, 11, 11));
+    bounded.queuedBehindScanAt = 2000;
+    assert(bounded.queuedHomeResult(true, false, 3500) == 0);
+    assert(bounded.queuedHomeResult(true, true, 3501) == 1);
+    assert(bounded.queuedHomeResult(false, true, 3501) == -1);
+    assert(bounded.queuedHomeResult(true, true, 1999) == -1);
+    assert(bounded.queuedHomeResult(true, true, 22000) == -1);
+
+    bounded.waitingForFiveKeyTx = true;
+    assert(bounded.queuedHomeResult(true, false, 3199) == 0);
+    assert(bounded.queuedHomeResult(true, true, 3199) == 1);
+    assert(bounded.queuedHomeResult(true, true, 3200) == -1);
+    assert(bounded.queuedHomeResult(false, true, 3100) == -1);
+
+    MtkSixScan survey;
+    const uint64_t us = MtkSixScan::allowed("US");
+    uint8_t cursor = 0;
+    uint64_t covered = 0;
+    for (unsigned round = 0; round < 5; ++round) {
+        const uint64_t selected = MtkSixScan::surveyMask(us, 97, cursor);
+        assert(survey.plan(us, 97, 0, selected) == 4);
+        assert(MtkSixScan::permits(selected, 97));
+        covered |= selected;
+    }
+    for (unsigned ch = 5; ch <= 233; ch += 16) assert(MtkSixScan::permits(covered, ch));
+    const uint64_t smaller = MtkSixScan::allowed("GB");
+    assert(survey.plan(smaller, 0, 0, covered) == 0);
+    const uint64_t selected = MtkSixScan::surveyMask(smaller, 229, cursor);
+    assert(survey.plan(smaller, 0, 0, selected) == 4 && !(selected & ~smaller));
+
+    returnFiveHome();
+#endif
     // The field event reports 11 completed channels after a 36-channel split
     // request. This is a valid completion when the state and sequence match.
     observeValid(report(9, 11, SCAN_DONE), 11);

@@ -14,7 +14,8 @@ struct MtkNativeScanShape {
     uint8_t header[0x58] = {};
     uint32_t tail = 0, options = 0;
     bool rnrResults = false;
-    bool ordinary = false;
+    bool ordinary = false, selectionSweep = false, legacySweep = false, legacyDirected = false;
+    bool passiveFollowup = false;
 
     static uint32_t word(const uint8_t *p) {
         return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
@@ -32,11 +33,12 @@ struct MtkNativeScanShape {
         apMode = word(p + 0x10); options = word(p + 0x44);
         // 25G241 WCL -> Broadcom escan: 0x08 permits specified prohibited
         // channels (the core still enforces its own domain); 0x100 includes
-        // the originating BSS when its RNR matches. FILS and off-channel
-        // result modes need distinct handling and keep the original path.
+        // the originating BSS when its RNR matches.
+        const bool stationRequest = id && p[4] == 1 && (apMode == 2 || apMode == 3) && !target && !tail;
         rnrResults = options == 0x108;
-        ordinary = id && p[4] == 1 && type == 1 && (apMode == 2 || apMode == 3) &&
-                   !target && !ssid && !tail && (!options || rnrResults);
+        ordinary = stationRequest && type == 1 && !ssid && (!options || rnrResults);
+        const bool selectionRequest = stationRequest && type == 1 && options == 0x128;
+        selectionSweep = selectionRequest && !ssid && list <= 10;
         if (!channels || channels > 400) return;
         // 25G241 normalizes each driver's row to 20 MHz. Flags outside the
         // understood band, width and channel attributes require a real scan.
@@ -55,7 +57,18 @@ struct MtkNativeScanShape {
                 !mtk_scan_add(&channelSet, band, primary)) decoded = false;
         }
         subset = decoded && ordinary && !list;
-
+        legacySweep = decoded && selectionSweep;
+        const uint32_t bands = channelFlags & 0x18u;
+        // The short FILS/RNR follow-up can request only legacy channels.
+        // Keep its exact passive scope and the existing RNR source check.
+        const bool legacyFils = options == 0x148 && channels <= 3 && !(channelFlags & ~0x1au);
+        const bool rf2Rnr = options == 0x10b && channels <= 13 && bands == 0x8u;
+        const bool listedFils = type == 1 && list == 2 && legacyFils;
+        passiveFollowup = stationRequest && !ssid && decoded &&
+                          ((type == 2 && !list && (legacyFils || rf2Rnr)) || listedFils);
+        rnrResults |= passiveFollowup;
+        legacyDirected = decoded && selectionRequest && ssid && ssid <= 32 && !list &&
+                         channels <= 36 && (bands == 0x8u || bands == 0x10u);
     }
     MtkNativeScanShape() = default;
     bool repeats(const MtkNativeScanShape &old) const {

@@ -12,24 +12,29 @@ constexpr uint32_t CHAN_NO_IR = 1u << 1, CHAN_RADAR = 1u << 3;
 struct MtkLegacyScanPlan {
     uint8_t primary[48] = {};
     unsigned count = 0, two = 0;
+    bool onlyTwo() const { return count && two == count; }
+    bool atMostThreeChannels() const { return count && count <= 3; }
 
     bool select(const mtk_scan_channel_set &request, const uint8_t *channels,
                 const uint32_t *flags, unsigned total, unsigned twoCount,
-                bool dbdc, MtkLegacyScanMode mode) {
+                bool dbdc, MtkLegacyScanMode mode, bool allowMixedRestricted = false) {
         count = two = 0;
         if (total > sizeof(primary) || twoCount > total) return false;
         mtk_scan_channel_set included{};
+        bool needsPassive = false;
         for (unsigned i = 0; i < total; ++i) {
             const unsigned band = i < twoCount ? 1 : 2;
             if (!mtk_scan_has(&request, band, channels[i])) continue;
             const uint32_t restrictions = CHAN_NO_IR | CHAN_RADAR;
             if ((band == 2 && !dbdc) || (mode == MtkLegacyScanMode::Active && flags[i]) ||
-                (mode == MtkLegacyScanMode::Restricted && (!flags[i] || (flags[i] & ~restrictions))) ||
+                (mode == MtkLegacyScanMode::Restricted &&
+                    ((flags[i] & ~restrictions) || (!flags[i] && !allowMixedRestricted))) ||
                 mtk_scan_has(&included, band, channels[i])) return false;
+            needsPassive = needsPassive || bool(flags[i] & restrictions);
             mtk_scan_add(&included, band, channels[i]);
             primary[count++] = channels[i];
             if (band == 1) ++two;
         }
-        return mtk_scan_contains(&included, &request);
+        return (mode != MtkLegacyScanMode::Restricted || needsPassive) && mtk_scan_contains(&included, &request);
     }
 };

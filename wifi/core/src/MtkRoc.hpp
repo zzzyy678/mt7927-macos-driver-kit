@@ -16,6 +16,11 @@ static inline void mtkRocBuildAbort(uint8_t (&out)[16], uint8_t bss, uint8_t tok
     out[10] = 0xff;              // BAND_AUTO
 }
 
+static inline bool mtkRocResultOk(const uint8_t *reply, unsigned length) {
+    return length == 52 && reply[36] == 1 && reply[44] == 0x27 && !reply[45] &&
+           !reply[48] && !reply[49] && !reply[50] && !reply[51];
+}
+
 // MT6639 CNM privilege width is distinct from the operating-channel index and
 // BSS RLM. A nonzero SCO distinguishes 40 MHz from 20 MHz in wire code 0.
 // Our contiguous HE channel operations support at most 160 MHz.
@@ -38,11 +43,27 @@ static inline uint8_t mtkSixRocSco(uint8_t channel, uint8_t linkWidth) {
 struct MtkHomeGrantGeometry {
     uint64_t epoch = 0;
     uint8_t token = 0, primary = 0, sco = 0, width = 0, center = 0;
+
+    // Firmware can return the associated 80 MHz block for a primary-only 5 GHz JOIN.
+    bool matchesFiveHome(uint64_t generation, uint8_t requestedToken, uint8_t channel,
+                         uint8_t operating80Center) const {
+        return epoch == generation && token == requestedToken && primary == channel && !sco &&
+               ((!width && center == channel) || (width == 1 && operating80Center && center == operating80Center));
+    }
 };
+
+static inline bool mtkSixRocGeometryMatches(const MtkHomeGrantGeometry &grant, uint8_t primary,
+                                           uint8_t linkWidth, uint8_t center) {
+    const uint8_t wireWidth = mtkSixRocWidth(linkWidth);
+    return primary && wireWidth != 0xff && grant.primary == primary && grant.width == wireWidth &&
+           grant.sco == mtkSixRocSco(primary, linkWidth) && grant.center == (linkWidth ? center : primary);
+}
 
 struct MtkJoinParkGrant {
     uint64_t tokenDeadline[256] = {};
     uint64_t requestMs = 0, deadline = 0, epoch = 0;
+    uint64_t grantObservedAt = 0;
+    uint32_t grantDurationMs = 0;
     // Historical evidence and current ownership are independent. A subsequent
     // request without a grant must not relabel the last confirmed geometry.
     MtkHomeGrantGeometry lastConfirmed{}, lastRequest{};
@@ -51,12 +72,25 @@ struct MtkJoinParkGrant {
 
     void clear() { pending = granted = false; }
 
+    // The request timestamp precedes firmware grant creation. For a renewal
+    // that must not release a still-live RF3 lease, use the later of the
+    // host deadline and the firmware-reported duration measured from receipt
+    // of its grant. Receipt is an upper bound on when the firmware started
+    // that duration, so this errs on the safe side.
+    uint64_t notBeforeExpiry() const {
+        if (lastConfirmed.epoch != epoch || !grantObservedAt || !grantDurationMs) return 0;
+        const uint64_t observedEnd = grantObservedAt + grantDurationMs;
+        return observedEnd > deadline ? observedEnd : deadline;
+    }
+
     void request(uint64_t now, uint8_t bssIdx, uint8_t tok, uint8_t ch, const uint8_t *bssid, uint32_t dwell, uint8_t rf = 2) {
         clear();
         ++epoch;
         const uint64_t oldDeadline = tokenDeadline[tok];
         requestMs = now;
         deadline = now + dwell;
+        grantObservedAt = 0;
+        grantDurationMs = 0;
         if (deadline > oldDeadline) tokenDeadline[tok] = deadline;
         bss = bssIdx;
         token = tok;
@@ -84,7 +118,11 @@ struct MtkJoinParkGrant {
         if (grantEnd < deadline) deadline = grantEnd;
         pending = false;
         granted = now < deadline;
-        if (granted) lastConfirmed = {epoch, token, channel, tlv[8], tlv[10], tlv[11]};
+        if (granted) {
+            lastConfirmed = {epoch, token, channel, tlv[8], tlv[10], tlv[11]};
+            grantObservedAt = now;
+            grantDurationMs = duration;
+        }
     }
 
     bool sameTarget(uint8_t tok, uint8_t ch, const uint8_t *bssid) const {

@@ -246,6 +246,11 @@ bool MtkWlanNative::start(IOService *bridgeService) {
         coreProvider->callPlatformFunction(MTK_CORE_PASSIVE_SCAN_V1, false, &passiveScan, nullptr, nullptr, nullptr);
         coreProvider->callPlatformFunction(MTK_CORE_RESTRICTED_SCAN_V1, false, &restrictedScan, nullptr, nullptr, nullptr);
         coreProvider->callPlatformFunction(MTK_CORE_PARTIAL_SCAN_V1, false, &partialScan, nullptr, nullptr, nullptr);
+        if (partialScan) {
+            coreProvider->callPlatformFunction(MTK_CORE_QUEUED_ACTIVE_SCAN_V1, false, &queuedActiveScan, nullptr, nullptr, nullptr);
+            coreProvider->callPlatformFunction(MTK_CORE_SIX_HOME_SCAN_V1, false, &sixHomeScan, nullptr, nullptr, nullptr);
+            coreProvider->callPlatformFunction(MTK_CORE_NAMED_SCAN_V1, false, &namedScan, nullptr, nullptr, nullptr);
+        }
         coreProvider->callPlatformFunction(MTK_CORE_REPEAT_SCAN_V1, false, &repeatScan, nullptr, nullptr, nullptr);
         coreProvider->callPlatformFunction(MTK_CORE_HOME_NOISE_V1, false, &homeNoise, nullptr, nullptr, nullptr);
         coreProvider->callPlatformFunction(MTK_CORE_ASSOCIATION_PHY_V1, false, &currentPhy, nullptr, nullptr, nullptr);

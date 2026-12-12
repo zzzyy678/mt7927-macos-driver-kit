@@ -282,6 +282,10 @@ typedef int (*mtk_repeat_scan_fn)(void *core);
 #define MTK_CORE_HOME_NOISE_V1 "mtk-core-home-noise-v1"
 #define MTK_CORE_OWE_JOIN_V1 "mtk-core-owe-join-v1" // param1: uint32_t*, 1 when implemented
 #define MTK_CORE_EHT_LINK_V1 "MtkWlanEhtLinkV1"
+// Core gate held. param1 is the associated BSSID (6 bytes); param2 receives
+// cumulative completed data MPDUs and failed MPDUs since port authorization.
+#define MTK_CORE_LINK_TX_COUNTS_V1 "MtkWlanLinkTxCountsV1"
+struct mtk_link_tx_counts { uint32_t frames, failures; };
 #ifndef __cplusplus
 #include <stdbool.h>
 #endif

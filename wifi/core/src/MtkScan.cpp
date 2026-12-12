@@ -124,7 +124,7 @@ bool matchesSixBeacon(const MtkBss &b, const uint8_t *frame, unsigned len, const
 // soft commands (the optional MT7927 DBDC / band-1 ones) never feed that counter: their failure is a diagnostic
 // value, not a reason to stop the firmware machines the 2.4 GHz path depends on.
 int MtkWlan::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool query, uint8_t *ev, uint32_t evMax, uint32_t *evLen,
-                    int timeoutMs, bool soft) {
+                    int timeoutMs, bool soft, bool wallDeadline) {
     static uint8_t msg[2048];
     static uint8_t mcuUnEid[4], mcuUnSeq[4];
     static uint32_t mcuUnLen[4], mcuUnHexLen = 0;
@@ -187,7 +187,7 @@ int MtkWlan::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool query,
     if (sent < 0) { uniCmdFails++; return finish(-11); }
 
     for (int t = 0; t < timeoutMs; t++) {
-        if (cnmRead && ioNowMs() - diagStart >= (unsigned)timeoutMs) break;
+        if ((cnmRead || wallDeadline) && ioNowMs() - diagStart >= (unsigned)timeoutMs) break;
         pollRx();
         if (cnmRead && (cnmTable.complete() || cnmTable.invalid)) return finish(0);
         uint32_t len = 0;
@@ -371,7 +371,7 @@ void MtkWlan::noteEvent(const uint8_t *p, uint32_t len, uint8_t source) {
         if (sixScan.active) sixScan.scanDone(p,len,rxObservationCapacity(source));
         else if (!sixScan.seq || len<48 || (p[44]&0x7f)!=sixScan.seq || scanCache.seq==sixScan.seq) {
             scanCache.observe(p, len, rxObservationCapacity(source));
-            if (!(scanCache.partial.active || scanCache.activeForce) || scanCache.sawBasic)
+            if (!(scanCache.partial.active || scanCache.activeForce || scanCache.rxRecovery) || scanCache.sawBasic)
                 scanDone = true;
         }
     }
@@ -763,18 +763,19 @@ void MtkWlan::mtkParseFrame(const uint8_t *p, uint32_t len) {
     const uint8_t encodedChannel = p[13];
     if ((rxd1 & (3u << 25)) || (rxd2 & ((3u << 23) | (1u << 7))) || (p[15] & 1)) return;
     uint32_t off = rxFrameOffset(rxd1, rxd2);
-    if (!isBeaconAt(p, len, off)) {
+    const bool rxdBoundary = isBeaconAt(p, len, off);
+    if (!rxdBoundary) {
         if (encodedChannel > 180) return; // require the RXD-declared frame boundary for 6 GHz
         bool found = false;
         for (off = 32; off + 38 <= len && off < 224; off++)
             if (isBeaconAt(p, len, off)) { found = true; break; }
         if (!found) { rxOther++; return; }
     }
-    bssNoteFrame(p + off, len - off, rxRssi(p, len, rxd1), encodedChannel);
+    bssNoteFrame(p + off, len - off, rxRssi(p, len, rxd1), encodedChannel, rxdBoundary);
 }
 
 // An 802.11 beacon / probe response (f = frame control): SSID and channel from its elements, then the cache
-void MtkWlan::bssNoteFrame(const uint8_t *f, uint32_t flen, int8_t rssi, uint8_t encodedChannel) {
+void MtkWlan::bssNoteFrame(const uint8_t *f, uint32_t flen, int8_t rssi, uint8_t encodedChannel, bool rxdBoundary) {
     if (flen < 36) return;
     const uint8_t *ie = f + 36, *end = f + flen;
     char ssid[33] = {};
@@ -826,6 +827,16 @@ void MtkWlan::bssNoteFrame(const uint8_t *f, uint32_t flen, int8_t rssi, uint8_t
     if (badTiming || !interval || rxPrimary != ch || (end - ie >= 1 && ie[0] == 5)) dtimPeriod = 0;
     const bool origin = completeDiscoveryRx() && rxPrimary == ch && !badTiming &&
                         !(f[1] & 3) && !(f[10] & 1) && !memcmp(f+10, f+16, 6);
+    if (rxdBoundary && origin && fromBeacon && interval && rfBand == tgtRfBand && ch == tgtCh &&
+        !memcmp(f + 16, tgtBssid, 6) && canReadHomeBeacon())
+        associatedBeacon.note(f, flen, ch, rfBand, ioNowMs(), rxAmsduGeneration, tgtBssid);
+    if (origin && fromBeacon && rfBand == MTK_RF_6G && tgtRfBand == rfBand && ch == tgtCh &&
+        joinState == 5 && portOpen && linkUp && !scanRunning && !sixScan.active && !awdlRocHeld &&
+        !awdlRocGranted && !awdlPmAsleep && interval == tgtBcnInt && !memcmp(f + 16, tgtBssid, 6) &&
+        sixPowerLimit != -128 && sixOperation.powerUntil && sixOperation.powerUntil == sixPowerUntil &&
+        sixOperation.width == chBw && sixOperation.center == chCenter) {
+        __atomic_store_n(&rxHomeBeaconMs, sixPowerUntil - MtkScanCache::sixPowerFreshMs, __ATOMIC_RELAXED);
+    }
     bssNote(f, flen, ssid, ssidLen, ch, rssi, dtimPeriod, rfBand, sixHe, sixOperation, origin);
     if (dtimPeriod && joinState >= 4 && linkUp && rfBand == MTK_RF_5G && tgtRfBand == rfBand &&
         ch == tgtCh && isMt7927 && rlm6639 && !rlmLinux && !memcmp(f + 16, tgtBssid, 6)) {
@@ -907,6 +918,16 @@ void MtkWlan::bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint
         ++b.seen;
         return; // The beacon owns its timestamp, generation, security IEs and TPE lifetime.
     }
+    const auto &partial = scanCache.partial;
+    const bool named = partial.named.band == rfBand && partial.named.length && rfBand != MTK_RF_6G &&
+        partial.generation == bssGen &&
+        partial.scope == scanScope() && ioNowMs() < partial.namedUntil;
+    // Keep a real directed probe response available to the matching scan and
+    // association. A subsequent empty beacon must neither erase that result
+    // nor be published with an invented SSID.
+    if (named && sourceFrame && frame[0] == 0x80 && !ssidLen && b.namedProbe &&
+        b.ch == ch && b.seenGen == partial.generation && partial.named.matches(b.ssid, b.ssidLen))
+        return;
     memcpy(b.ssid, ssid, 33);
     b.ssidLen = ssidLen;
     if (ch && ch != b.ch) { b.ch = ch; b.dtimPeriod = 0; }
@@ -919,6 +940,8 @@ void MtkWlan::bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint
         ? mtkEhtParsePeer(frame + 36, len - 36, rfBand == MTK_RF_6G) : MtkEhtPeer{};
     b.rfBand = rfBand;
     b.probe = (frame[0] & 0xf0) == 0x50;
+    b.namedProbe = named && partial.active && scanRunning && !partial.passive() &&
+        sourceFrame && b.probe && !memcmp(frame + 4, mac, 6) && partial.named.matches(ssid, ssidLen);
     b.sixHe = sixHe;
     b.sixOperation = sixOperation;
     b.saeBeacon.capture(frame + 36, len - 36, rfBand == MTK_RF_6G);
@@ -937,8 +960,10 @@ void MtkWlan::bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint
         bool hasRnr = false; uint16_t prefix = 0;
         const bool intact = sourceFrame && MtkSixScan::sourceIes(frame + 36, n, sizeof(b.ie), prefix, hasRnr);
         if (!b.seen || b.seenGen != bssGen) b.rnrSourceLost = false;
-        else if (!b.rnrIntact || (b.hasScanRnr && (!intact || !MtkSixScan::sameSourceElements(
-            b.ie, b.rnrReturnBytes, frame + 36, prefix)))) b.rnrSourceLost = true;
+        // A complete first report can replace an incomplete observation.
+        // Record a loss only when an already verified RNR is lost or changed.
+        else if (b.rnrIntact && b.hasScanRnr && (!intact || !MtkSixScan::sameSourceElements(
+            b.ie, b.rnrReturnBytes, frame + 36, prefix))) b.rnrSourceLost = true;
         b.hasScanRnr = hasRnr; b.rnrReturnBytes = prefix; b.rnrIntact = intact;
     }
     if (rfBand == MTK_RF_6G && n > sizeof(b.ie)) {
@@ -1349,6 +1374,7 @@ int MtkWlan::hwInit(bool keepMac) {
     uint32_t evl = 0;
     sixRxPhases.active=false;
     sixScan = MtkSixScan{};
+    sixScanRetainedHome = {};
     heSuBfeeCapable = false;
     setProperty("MtkSixRnrBeacon","none");
     setProperty("MtkSixBeaconReceipt","none");
@@ -1741,12 +1767,20 @@ int MtkWlan::opFreshScanV7(void *core) {
 
 uint64_t MtkWlan::opSubsetScanV7(void *core, const mtk_scan_channel_set *set, uint64_t receipt) {
     auto *self = static_cast<MtkWlan *>(core);
-    if (!self || !set || self->tgtRfBand != MTK_RF_2G || !self->timer ||
+    if (!self || !set || !self->isMt7927 || !self->timer ||
+        (self->tgtRfBand != MTK_RF_2G && self->tgtRfBand != MTK_RF_5G) ||
         self->scanRunning || self->scanWanted || self->sixScan.pending || self->sixScan.active ||
         self->sixScan.nativeFirst || self->ticks < self->awdlRadioUntil) return 0;
     auto &cache = self->scanCache;
     if (cache.waiting || cache.attached || cache.cached || cache.partial.active || cache.partial.queued || !cache.lastVerified ||
-        !self->canReuseScan(self->ioNowMs(), true) || !mtk_scan_contains(&cache.submitted, set)) return 0;
+        !mtk_scan_contains(&cache.submitted, set)) return 0;
+    const uint64_t now = self->ioNowMs();
+    // A consecutive WCL channel group can consume the preceding physical
+    // sweep when the firmware actually reported coverage of the whole list.
+    const bool covered = self->ifEnabled && self->joinState == 5 && self->linkUp && self->portOpen &&
+        !self->onFallback && !self->disconnectPending && !self->switchPending && !self->deauthPending &&
+        !self->countryPending && !self->reloadInProgress && !self->fwDead && cache.justCovered(now, self->scanScope());
+    if (!covered && (self->tgtRfBand != MTK_RF_2G || !self->canReuseScan(now, true))) return 0;
     if (receipt) {
         if (cache.completeAt != receipt) return 0;
         ++cache.native;
@@ -1764,8 +1798,13 @@ int MtkWlan::opRnrSource(void *core, const mtk_scan_channel_set *set, uint64_t t
     const unsigned generation = ticket ? c.partial.generation : s->bssGen;
     for (int i = 0; i < s->nBss; ++i) {
         const auto &b = s->bss[i];
-        if (b.seenGen == generation && mtk_scan_has(set, b.rfBand, b.ch) && (!b.rnrIntact || b.rnrSourceLost))
+        if (b.seenGen == generation && mtk_scan_has(set, b.rfBand, b.ch) && (!b.rnrIntact || b.rnrSourceLost)) {
+            char detail[144];
+            snprintf(detail, sizeof(detail), "ticket %llu band %u ch %u intact %u lost %u rnr %u",
+                     ticket, b.rfBand, b.ch, unsigned(b.rnrIntact), unsigned(b.rnrSourceLost), unsigned(b.hasScanRnr));
+            s->setProperty("MtkRnrSourceMiss", detail);
             return 0;
+        }
     }
     return 1;
 }
@@ -1785,6 +1824,17 @@ int MtkWlan::opPartialSubmit(void *core, const mtk_scan_channel_set *set, uint64
     return submitSelected(core, set, ticket, MtkLegacyScanMode::Active);
 }
 
+int MtkWlan::opQueuedActiveSubmit(void *core, const mtk_scan_channel_set *set, uint64_t *ticket) {
+    if (!submitSelected(core, set, ticket, MtkLegacyScanMode::Active, true)) return 0;
+    return submitSelected(core, set, ticket, MtkLegacyScanMode::Restricted, true);
+}
+
+int MtkWlan::opSixHomeScanSubmit(void *core, uint64_t sixGroup, uint64_t *ticket) {
+    if (!sixGroup) return -1;
+    const mtk_scan_channel_set legacy{};
+    return submitSelected(core, &legacy, ticket, MtkLegacyScanMode::Passive, false, sixGroup);
+}
+
 int MtkWlan::opPassiveSubmit(void *core, const mtk_scan_channel_set *set, uint64_t *ticket) {
     return submitSelected(core, set, ticket, MtkLegacyScanMode::Passive);
 }
@@ -1793,38 +1843,302 @@ int MtkWlan::opRestrictedSubmit(void *core, const mtk_scan_channel_set *set, uin
     return submitSelected(core, set, ticket, MtkLegacyScanMode::Restricted);
 }
 
-int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_t *ticket, MtkLegacyScanMode mode) {
+int MtkWlan::opNamedScanSubmit(void *core, const mtk_named_scan_request *request, uint64_t *ticket) {
+    if (!request) return -1;
+    const auto mode = request->six ? MtkLegacyScanMode::Passive : MtkLegacyScanMode::Active;
+    return submitSelected(core, &request->legacy, ticket, mode, false, request->six, request);
+}
+
+void MtkWlan::opNamedScanAbandon(void *core, uint64_t ticket) {
+    auto *s = static_cast<MtkWlan *>(core);
+    if (!s || !s->workLoop || !s->workLoop->inGate()) return;
+    auto &partial = s->scanCache.partial;
+    if (!ticket || partial.ticket != ticket || partial.result) return;
+    if (partial.queued && partial.waitingForFiveKeyTx) {
+        partial.queued = partial.waitingForFiveKeyTx = false;
+        partial.queuedBehindScanAt = 0;
+        partial.result = -1;
+        auto &cache = s->scanCache;
+        if (!cache.waiting && cache.forced == cache.forceAssigned && !s->userScanPending)
+            s->scanWanted = false;
+    } else if (partial.named.count) {
+        partial.namedUntil = 0; // let an in-flight segment complete its return home
+    }
+}
+
+bool MtkWlan::smallScanOnSix(uint64_t now) const {
+    const uint64_t beacon = __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
+    return !rxRescanOwnerBlock(now) && sixRadioReady() && !homeRenew.waiting() && !rxRescan.deferred &&
+           joinParkGrant.deadline - now >= 25000 && beacon && beacon <= now && now - beacon < 1000 &&
+           !scanCache.hot(now) && !scanCache.looking && !sixScan.nativeFirst && !sixScan.menu.grant;
+}
+
+bool MtkWlan::twoHomeForSixGroup() const {
+    return tgtRfBand == MTK_RF_2G && isMt7927 && dbdcOn && canReadHomeBeacon() && ptkInstalled &&
+           !rocHeld && !joinRocPending && !onFallback && !countryPending &&
+           !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep && ticks >= awdlRadioUntil &&
+           !saeProgramming && !pendingTkSet && !pendingGtkSet && eapolQHead == eapolQTail &&
+           (!wantSae || (saeKeys.phase == MTK_SAE_KEYS_READY && !saeKeys.rekey && !saeKeys.ack_pending));
+}
+
+bool MtkWlan::idleForPassiveScan() const {
+    return isMt7927 && dbdcOn && ifEnabled && !fwDead && !reloadInProgress &&
+           !joinState && !linkUp && !portOpen && !wantActive && !rocHeld && !joinRocPending &&
+           !disconnectPending && !switchPending && !deauthPending && !countryPending && appliedCountry() &&
+           !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep && ticks >= awdlRadioUntil &&
+           !sixScan.active && !sixScan.pending && !sixScan.menu.grant && !rxRescan.deferred &&
+           !scanCache.rxRecovery && scanCache.forced == scanCache.forceAssigned && !cmdTrace.active &&
+           !dispatchTrace.depth;
+}
+
+bool MtkWlan::fiveHomeForPartialScan(bool allowRecentKeyTx) const {
+    return tgtRfBand == MTK_RF_5G && isMt7927 && dbdcOn && canReadHomeBeacon() &&
+           ptkInstalled && !countryPending && !onFallback && !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep &&
+           ticks >= awdlRadioUntil && !saeProgramming && !pendingTkSet && !pendingGtkSet &&
+           eapolQHead == eapolQTail &&
+           (allowRecentKeyTx || !MtkRxRescan::recentKeyTx(eapolSlot, eapolSentAt, ticks)) &&
+           (!wantSae || (saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted() &&
+                         saeKeys.phase == MTK_SAE_KEYS_READY && !saeKeys.rekey && !saeKeys.ack_pending));
+}
+
+bool MtkWlan::retainFiveForPartialScan(uint64_t now) const {
+    if (!fiveHomeForPartialScan() || !retainedFiveScanAllowed(now, false)) return false;
+    // SAE has an independent key state machine; the PSK supplicant stays idle.
+    // The association must already have written the current beacon timing.
+    return wantSae ? !scanRunning && !cmdTrace.active && !dispatchTrace.depth &&
+                     rlm6639 && !rlmLinux && beaconPm.wanted && beaconPm.written == beaconPm.wanted :
+                     beaconPmReady();
+}
+
+int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_t *ticket,
+                            MtkLegacyScanMode mode, bool queuedOnly, uint64_t sixGroup,
+                            const mtk_named_scan_request *named) {
     auto *s = static_cast<MtkWlan *>(core);
     if (!s || !set || !ticket || !s->workLoop || !s->workLoop->inGate()) return -1;
     auto &c = s->scanCache;
-    if (!s->isMt7927 || !s->timer || s->reloadInProgress || s->fwDead ||
-        s->tgtRfBand != MTK_RF_2G || s->joinState != 5 || !s->ifEnabled || !s->linkUp || !s->portOpen ||
-        s->disconnectPending || s->switchPending || s->deauthPending || s->countryPending ||
-        s->scanRunning || s->scanWanted || s->sixScan.active || s->sixScan.pending || s->rocHeld ||
-        c.waiting || c.cached || c.attached || c.partial.active || c.partial.queued) return -1;
-    uint8_t ch[48]; uint32_t flags[48], n2;
-    const uint32_t total = s->domainChannels(ch, flags, &n2);
-    MtkLegacyScanPlan plan;
-    if (!plan.select(*set, ch, flags, total, n2, s->dbdcOn, mode)) return -1;
-    c.partial.mode = mode;
-    c.partial.set = *set; c.partial.scope = s->scanScope();
     const uint64_t now = s->ioNowMs();
+    const bool idle = !named && !queuedOnly && mode == MtkLegacyScanMode::Passive &&
+                      s->idleForPassiveScan() && !c.looking && !s->userScanPending;
+    const bool ownRf2 = s->tgtRfBand == MTK_RF_2G && !s->rocHeld;
+    // The system can send the next selection request as soon as the full
+    // sweep posts its completion, before a fresh 6 GHz home beacon arrives.
+    const auto scope = s->scanScope();
+    const bool runningSweep = s->scanRunning && c.looking && c.running == scope;
+    const bool recentSweep = !s->scanRunning && c.recentlyFinished(now, scope);
+    const bool trySix = s->tgtRfBand == MTK_RF_6G;
+    const bool tryFive = s->tgtRfBand == MTK_RF_5G;
+    const bool twoReady = (sixGroup || named) && ownRf2 && s->twoHomeForSixGroup();
+    const bool scanSixFromTwo = sixGroup && twoReady && !c.hot(now);
+    const char *sixBlock = trySix ? s->rxRescanOwnerBlock(now) : "band-or-mode";
+    const auto &grant = s->joinParkGrant;
+    const bool mayWaitOnSix = trySix && !sixBlock && s->sixRadioReady() &&
+        !s->homeRenew.waiting() && grant.deadline - now >= 45000;
+    // A just-completed full scan may already have requested the replacement
+    // RF5 grant, but has yet to confirm it and receive a new work beacon.
+    const bool fiveLink = tryFive && s->fiveHomeForPartialScan();
+    const bool fiveGrant = tryFive && s->rocHeld &&
+        grant.rfBand == MTK_RF_5G && grant.sameTarget(s->joinRocTok, s->tgtCh, s->tgtBssid) &&
+        (grant.pending || grant.granted) && grant.deadline >= now + 10000;
+    const bool fiveHeld = fiveLink && fiveGrant;
+    // A just-authorized 5 GHz link can have one recent EAPOL TX. Retain an
+    // exact RF2 request until the normal admission checks pass on a new beacon.
+    const bool waitFiveKeyTx = fiveGrant && !fiveLink && s->fiveHomeForPartialScan(true) &&
+        !named && !sixGroup && mode == MtkLegacyScanMode::Active &&
+        !s->scanRunning && !c.looking && !c.waiting && !c.attached && !c.hot(now);
+    const bool mayWaitOnFive = recentSweep && fiveHeld;
+    const bool ordinaryWait = (mayWaitOnSix || scanSixFromTwo || mayWaitOnFive) &&
+        (runningSweep || recentSweep) && !c.hot(now);
+    const bool namedWait = named && (mayWaitOnSix || fiveHeld || twoReady) &&
+        (runningSweep || recentSweep || c.hot(now));
+    const bool waitForHome = (ordinaryWait || namedWait || waitFiveKeyTx) &&
+        !c.rxRecovery && !c.activeForce && c.forced == c.forceAssigned &&
+        !s->rxRescan.deferred;
+    if (trySix || tryFive || scanSixFromTwo) {
+        char detail[144];
+        snprintf(detail, sizeof(detail), "at %llu running %u recent %u queuedOnly %u wait %u cached %u block %s",
+                 now, unsigned(runningSweep), unsigned(recentSweep), unsigned(queuedOnly), unsigned(waitForHome),
+                 c.cached, tryFive ? "rf5" : sixBlock ? sixBlock : "none");
+        s->setProperty("MtkPartialScanAdmission", detail);
+    }
+    if (queuedOnly && !waitForHome) return -1;
+    const bool retainedRf3 = trySix && (waitForHome || s->smallScanOnSix(now));
+    const uint64_t fiveBeacon = s->associatedBeacon.lastOn(s->tgtCh, MTK_RF_5G, now, s->rxAmsduGeneration, s->tgtBssid);
+    const bool fiveReady = fiveHeld && s->retainFiveForPartialScan(now);
+    const bool retainedFive = tryFive && (waitForHome ||
+        (fiveReady && fiveBeacon && now - fiveBeacon < 1000 && !c.hot(now)));
+    if (tryFive) {
+        char detail[192];
+        snprintf(detail, sizeof(detail), "link %u held %u ready %u beaconMs %llu now %llu hot %u awaitRx %u grant %llu deferred %u owner %u keyWait %u",
+                 unsigned(fiveLink), unsigned(fiveHeld), unsigned(fiveReady), fiveBeacon, now, unsigned(c.hot(now)),
+                 unsigned(s->parkAwaitRx), grant.epoch, unsigned(s->rxRescan.deferred),
+                 unsigned(fiveGrant), unsigned(waitFiveKeyTx && waitForHome));
+        s->setProperty("MtkPartialScanFiveAdmission", detail);
+    }
+    const bool linked = (ownRf2 || retainedRf3 || retainedFive) && s->joinState == 5 && s->linkUp && s->portOpen;
+    if (!s->isMt7927 || !s->timer || s->reloadInProgress || s->fwDead || (!linked && !idle) || !s->ifEnabled ||
+        s->disconnectPending || s->switchPending || s->deauthPending || s->countryPending ||
+        s->sixScan.active || s->sixScan.pending || c.cached || c.partial.active || c.partial.queued ||
+        (!waitForHome && (s->scanRunning || s->scanWanted || c.waiting || c.attached))) return -1;
+    unsigned planned;
+    bool requireCoverage = retainedFive || mode == MtkLegacyScanMode::Passive;
+    MtkNamedScanPlan namedPlan{};
+    if (named) {
+        if (ownRf2 && !twoReady) return -1;
+        const uint64_t allowed = sixGroup ? s->sixDiscoveryMask() : 0;
+        if (sixGroup && (s->sixScan.domain != allowed || (!retainedRf3 && !retainedFive && !twoReady)))
+            return -1;
+        uint8_t ch[48];
+        uint32_t flags[48], n2;
+        const uint32_t total = s->domainChannels(ch, flags, &n2);
+        if (!namedPlan.prepare(*named, ch, flags, total, n2, s->dbdcOn, allowed)) return -1;
+        planned = namedPlan.count;
+        requireCoverage = true;
+    } else if (sixGroup) {
+        const uint64_t allowed = s->sixDiscoveryMask();
+        if ((!idle && !retainedRf3 && !retainedFive && !scanSixFromTwo) || s->sixScan.domain != allowed) return -1;
+        planned = MtkSixScan::groupChannels(sixGroup, allowed);
+        if (!planned) return -1;
+        requireCoverage = true;
+    } else {
+        uint8_t ch[48];
+        uint32_t flags[48], n2;
+        const uint32_t total = s->domainChannels(ch, flags, &n2);
+        MtkLegacyScanPlan plan;
+        const bool heldWideRadio = retainedRf3 || retainedFive;
+        if (!plan.select(*set, ch, flags, total, n2, s->dbdcOn, mode, heldWideRadio) ||
+            (idle && !plan.atMostThreeChannels()) ||
+            (retainedRf3 && mode == MtkLegacyScanMode::Passive && !plan.onlyTwo()) ||
+            (waitFiveKeyTx && !plan.onlyTwo()) ||
+            (heldWideRadio && !plan.onlyTwo() && !plan.atMostThreeChannels())) return -1;
+        planned = plan.count;
+        requireCoverage = requireCoverage || (retainedRf3 && (!plan.onlyTwo() || !plan.atMostThreeChannels()));
+    }
+    c.partial.mode = mode;
+    c.partial.set = *set; c.partial.scope = scope;
+    c.partial.sixGroup = sixGroup;
+    c.partial.sixSegment = c.partial.namedSixVisited = 0;
+    c.partial.named = namedPlan;
+    c.partial.namedUntil = named ? now + 22000 : 0;
+    c.partial.retainedGrant = retainedRf3 || retainedFive ? s->joinParkGrant.epoch : 0;
+    c.partial.requireCoverage = requireCoverage;
+    c.partial.returnAt = 0;
+    c.partial.returnGrantUntil = 0;
+    c.partial.yieldedHome = c.partial.scanCovered = c.partial.cancelTried = false;
+    c.partial.sixCacheHit = false;
+    c.partial.idlePassive = idle;
+    c.partial.queuedBehindScanAt = waitForHome ? now : 0;
+    c.partial.waitingForFiveKeyTx = waitFiveKeyTx && waitForHome;
     c.partial.ticket = now > c.partial.ticket ? now : c.partial.ticket + 1;
+    ++c.native;
+    *ticket = c.partial.ticket;
+    // The selection state machine can issue the same small passive group
+    // again within seconds. A completed visit with a verified home return
+    // and current link/country scope can supply the same requested results.
+    if (sixGroup && !named && !idle && !s->scanRunning && !s->scanWanted && !c.waiting && !c.attached &&
+        s->nBss < MTK_BSS_CACHE && c.sixPassive.freshChannels(scope, sixGroup, now) == sixGroup) {
+        c.partial.sixCacheHit = true;
+        c.partial.queuedBehindScanAt = 0;
+        c.partial.result = 1;
+        ++c.reused;
+        char detail[112];
+        snprintf(detail, sizeof(detail), "ticket %llu atMs %llu channels %llx", *ticket, now, sixGroup);
+        s->setProperty("MtkSixGroupCacheHit", detail);
+        return 0;
+    }
+    if (named && sixGroup) {
+        const uint64_t missing = c.missingNamedSixChannels(now, s->nBss < MTK_BSS_CACHE);
+        char detail[144];
+        snprintf(detail, sizeof(detail), "ticket %llu startMs %llu requested %llx cached %llx",
+                 c.partial.ticket, now, sixGroup, sixGroup & ~missing);
+        s->setProperty("MtkNamedPassiveCoverage", detail);
+        if (!missing && !s->scanRunning) {
+            c.partial.queuedBehindScanAt = 0;
+            c.partial.result = 1;
+            ++c.reused;
+            return 0;
+        }
+    }
     c.partial.result = 0; c.partial.queued = true;
-    ++c.native; s->scanWanted = true; *ticket = c.partial.ticket;
+    s->scanWanted = true;
+    if (waitForHome) {
+        char detail[144];
+        snprintf(detail, sizeof(detail), "ticket %llu precedingSeq %u atMs %llu grant %llu planned %u",
+                 c.partial.ticket, unsigned(c.seq), now, c.partial.retainedGrant, planned);
+        s->setProperty("MtkPartialScanQueue", detail);
+    }
     return 0;
 }
 
 int MtkWlan::opPartialResult(void *core, uint64_t ticket) {
     auto *s = static_cast<MtkWlan *>(core);
     if (!s || !ticket || ticket != s->scanCache.partial.ticket || s->countryPending ||
-        !(s->scanCache.partial.scope == s->scanScope()) || !s->linkUp || !s->portOpen) return -1;
-    return s->scanCache.partial.result;
+        !(s->scanCache.partial.scope == s->scanScope())) return -1;
+    const auto &p = s->scanCache.partial;
+    if (p.idlePassive) {
+        if (!s->idleForPassiveScan() || (p.result == 1 && (s->scanRunning || p.generation != s->bssGen)))
+            return -1;
+        return p.result;
+    }
+    if (!s->linkUp || !s->portOpen) return -1;
+    if (p.recoveryProbe) return -1;
+    if (p.sixCacheHit && (s->scanRunning || s->nBss >= MTK_BSS_CACHE ||
+        s->scanCache.sixPassive.freshChannels(p.scope, p.sixGroup, s->ioNowMs()) != p.sixGroup)) return -1;
+    if (p.sixGroup && p.named.count && p.result == 1) {
+        if (s->scanRunning || s->scanCache.missingNamedSixChannels(s->ioNowMs(), s->nBss < MTK_BSS_CACHE)) return -1;
+        if (!p.namedSixVisited) return 1;
+    }
+    if (p.retainedGrant && p.retainedGrant != s->joinParkGrant.epoch) return -1;
+    if (p.retainedGrant && s->tgtRfBand == MTK_RF_5G) {
+        const uint64_t now = s->ioNowMs();
+        // The driver still owns a queued request while the recent key TX settles.
+        // Only scan service can start it after confirming a new home beacon.
+        if (p.queued && p.waitingForFiveKeyTx)
+            return p.queuedHomeResult(s->fiveHomeForPartialScan(true), false, now);
+        if (!s->fiveHomeForPartialScan() || (p.result == 1 && !s->retainFiveForPartialScan(now))) return -1;
+    }
+    if ((p.sixGroup || p.named.count) && !p.retainedGrant && !s->twoHomeForSixGroup()) return -1;
+    if (p.named.count && !p.result && s->ioNowMs() >= p.namedUntil) return -1;
+    if (p.yieldedHome && p.result == 1 && s->tgtRfBand == MTK_RF_6G && s->rxRescanOwnerBlock(s->ioNowMs())) return -1;
+    return p.result;
 }
 
 int MtkWlan::opPartialBss(void *core, uint64_t ticket, uint32_t index, mtk_bss_info *out) {
     auto *s = static_cast<MtkWlan *>(core);
     return opPartialResult(s,ticket) == 1 ? s->coreGetBss(index,out,&s->scanCache.partial) : -1;
+}
+
+void MtkWlan::finishPartialScan(int result) {
+    auto &partial = scanCache.partial;
+    partial.returnAt = 0;
+    partial.active = false;
+    const uint64_t now = ioNowMs();
+    if (result == 1 && partial.sixGroup) {
+        const uint64_t scanned = partial.named.count ? partial.sixSegment : partial.sixGroup;
+        scanCache.sixPassive.remember(partial.scope, scanned, now, partial.generation);
+        if (partial.named.count) partial.namedSixVisited |= scanned;
+    }
+    if (result == 1 && partial.named.count) {
+        if (now >= partial.namedUntil) result = -1;
+        else {
+            partial.named.offset += scanCache.lastChannels;
+            const bool more = partial.sixGroup
+                ? scanCache.missingNamedSixChannels(now, nBss < MTK_BSS_CACHE) != 0
+                : partial.named.offset < partial.named.count;
+            if (more) {
+                partial.result = 0;
+                partial.queued = true;
+                scanWanted = true;
+                return;
+            }
+            if (partial.sixGroup) {
+                char detail[144];
+                snprintf(detail, sizeof(detail), "ticket %llu doneMs %llu scanned %llx reused %llx",
+                         partial.ticket, now, partial.namedSixVisited, partial.sixGroup & ~partial.namedSixVisited);
+                setProperty("MtkNamedPassiveCoverage", detail);
+            }
+        }
+    }
+    partial.result = result;
 }
 
 void MtkWlan::publishPhysicalReceipt() {
@@ -1836,8 +2150,9 @@ void MtkWlan::publishPhysicalReceipt() {
              scanPhysicalStartMs,c.physicalDoneMs,c.lastVisited,c.lastChannels,unsigned(c.lastVerified));
     if (c.partial.active) {
         const size_t used = strlen(text);
-        snprintf(text + used, sizeof(text) - used, " passive %u probes %u rf2 %u rf5 %u",
-                 unsigned(c.partial.passive()),c.partial.passive() ? 0u : 2u,scanCh24,scanCh5);
+        snprintf(text + used, sizeof(text) - used, " idle %u passive %u probes %u rf2 %u rf5 %u rf6 %u",
+                 unsigned(c.partial.idlePassive),unsigned(c.partial.passive()),c.partial.passive() ? 0u : 2u,scanCh24,scanCh5,
+                 c.partial.sixGroup ? unsigned(c.lastChannels) : 0u);
         char slot[32];
         snprintf(slot, sizeof(slot), "MtkPartialScanReceipt%u", unsigned(c.seq & 7));
         setProperty(slot, text);
@@ -1911,13 +2226,183 @@ bool MtkWlan::menuScanTail() {
     return true;
 }
 
-void MtkWlan::completeMenuScan(bool sameHome) {
+bool MtkWlan::retainedFiveScanAllowed(uint64_t now, bool needsNextToken) const {
+    const auto &g = joinParkGrant;
+    return rocHeld && !joinRocPending && !parkAwaitRx && !parkRelAtMs && !homeRenewWide && !rocWideCfgWord &&
+           g.rfBand == MTK_RF_5G && g.active(now, joinRocTok, tgtCh, tgtBssid) &&
+           g.lastConfirmed.matchesFiveHome(g.epoch, joinRocTok, tgtCh, chBw == 2 ? chCenter : 0) &&
+           (!needsNextToken || now >= g.tokenDeadline[uint8_t(rocTok + 1)]);
+}
+
+bool MtkWlan::sameRetainedFiveLink() const {
+    const auto &owner = sixScanRetainedHome;
+    return isMt7927 && ifEnabled && !fwDead && !reloadInProgress && !countryPending &&
+           joinState == 5 && tgtRfBand == MTK_RF_5G && linkUp && portOpen && ptkInstalled && wantSae &&
+           saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted() &&
+           saeKeys.phase == MTK_SAE_KEYS_READY && !saeProgramming && !saeKeys.rekey && !saeKeys.ack_pending &&
+           !pendingTkSet && !pendingGtkSet && eapolQHead == eapolQTail &&
+           !MtkRxRescan::recentKeyTx(eapolSlot, eapolSentAt, ticks) &&
+           !disconnectPending && !switchPending && !deauthPending &&
+           !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep && ticks >= awdlRadioUntil &&
+           owner.firmware == att.epoch() && owner.attempt == att.attemptsStarted() &&
+           owner.keyInstalls == secInstalls && owner.scope == scanScope();
+}
+
+bool MtkWlan::retainedFiveScanCurrent(uint64_t now) const {
+    const auto &owner = sixScanRetainedHome;
+    if (!owner.grant || owner.grant != joinParkGrant.epoch ||
+        owner.token != joinRocTok || !sameRetainedFiveLink()) return false;
+    return owner.released ? !rocHeld && !joinRocPending : retainedFiveScanAllowed(now);
+}
+
+bool MtkWlan::retainedFiveScanTail() {
+    const uint64_t now = ioNowMs();
+    const auto scope = scanScope();
+    if (!scanCache.attached || !scanCache.lastVerified || scanCache.activeForce ||
+        sixScan.active || sixScan.pending || sixScanRetainedHome.grant ||
+        (sixScan.nativeDomain == scope.domain && now < sixScan.nativeNext) ||
+        scanCache.hot(now) || !retainedFiveScanAllowed(now) ||
+        joinParkGrant.deadline - now < 4000) return false;
+
+    // Give a stale RNR target priority and listen on a rotating set of
+    // preferred scan channels to discover APs absent from the associated BSS's RNR.
+    const uint64_t mask = sixDiscoveryMask();
+    if (!mask || mask != sixScan.domain) return false;
+    uint8_t peer[6];
+    uint8_t ch = menuRnrChannel(now, mask, peer);
+    for (int i = 0; ch && i < nBss; ++i) {
+        const auto &entry = bss[i];
+        if (entry.rfBand == MTK_RF_6G && entry.ch == ch && !memcmp(entry.bssid, peer, 6) &&
+            ticks - entry.lastSeen < MtkScanCache::freshMs) { ch = 0; break; }
+    }
+    auto &owner = sixScanRetainedHome;
+    owner.nextPsc = sixScan.nativePsc;
+    owner.survey = MtkSixScan::surveyMask(mask, ch, owner.nextPsc);
+    if (!owner.survey) { owner = {}; return false; }
+    owner.scope = scope;
+    owner.grant = joinParkGrant.epoch;
+    owner.token = joinRocTok;
+    owner.firmware = att.epoch();
+    owner.attempt = att.attemptsStarted();
+    owner.keyInstalls = secInstalls;
+    if (!sameRetainedFiveLink()) { owner = {}; return false; }
+    const uint32_t args = uint32_t(uint8_t(country[0])) << 16 | uint32_t(uint8_t(country[1])) << 8 | ch;
+    if (requestSixScan(args)) { owner = {}; return false; }
+
+    sixScan.nativeDomain = scope.domain;
+    sixScan.nativeNext = now + MtkScanCache::freshMs;
+    return true;
+}
+
+bool MtkWlan::sameTwoHomeSurvey() const {
+    const auto &owner = sixScan.twoHome;
+    return owner.active && isMt7927 && ifEnabled && !fwDead && !reloadInProgress && !countryPending &&
+           joinState == 5 && tgtRfBand == MTK_RF_2G && owner.channel == tgtCh && !onFallback &&
+           linkUp && portOpen && owner.link == scanScope().link &&
+           owner.firmware == att.epoch() && owner.attempt == att.attemptsStarted() &&
+           owner.keyInstalls == secInstalls && !memcmp(owner.bssid, tgtBssid, sizeof(owner.bssid)) &&
+           !memcmp(country, sixScan.requestedCountry, sizeof(sixScan.requestedCountry)) &&
+           !rocHeld && !joinRocPending && !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep &&
+           ticks >= awdlRadioUntil && !disconnectPending && !switchPending && !deauthPending &&
+           !saeProgramming && !pendingTkSet && !pendingGtkSet && eapolQHead == eapolQTail &&
+           (!wantSae || (saeKeys.phase == MTK_SAE_KEYS_READY && !saeKeys.rekey && !saeKeys.ack_pending));
+}
+
+// Extend a successful 2.4 GHz Native sweep with a short passive 6 GHz survey.
+// It is tied to the accepted scan request and only starts after the link is quiet.
+bool MtkWlan::twoHomeSurveyTail() {
+    const uint64_t now = ioNowMs();
+    const auto scope = scanScope();
+    if (!isMt7927 || !scanCache.attached || scanCache.waiting || scanCache.activeForce ||
+        !scanCache.lastVerified || !(scanCache.complete == scope) || sixScan.active || sixScan.pending ||
+        sixScanRetainedHome.grant ||
+        sixScan.twoHome.active || (sixScan.nativeDomain == scope.domain && now < sixScan.nativeNext) ||
+        scanCache.hot(now) || joinState != 5 || tgtRfBand != MTK_RF_2G || tgtCh < 1 || tgtCh > 14 ||
+        !ifEnabled || !linkUp || !portOpen || onFallback || tgtRssi < -67 ||
+        rocHeld || joinRocPending || awdlRocHeld || awdlRocGranted || awdlPmAsleep ||
+        ticks < awdlRadioUntil || disconnectPending || switchPending || deauthPending ||
+        countryPending || reloadInProgress || fwDead || !workLoop || !workLoop->inGate() ||
+        saeProgramming || pendingTkSet || pendingGtkSet || eapolQHead != eapolQTail ||
+        (wantSae && (saeKeys.phase != MTK_SAE_KEYS_READY || saeKeys.rekey || saeKeys.ack_pending))) return false;
+
+    const uint64_t mask = sixDiscoveryMask();
+    if (!mask) return false;
+    const uint8_t target = sixScan.freshestHint(mask, now);
+    auto &owner = sixScan.twoHome;
+    owner = {};
+    owner.nextPsc = sixScan.nativePsc;
+    owner.survey = MtkSixScan::surveyMask(mask, target, owner.nextPsc);
+    if (!owner.survey) { owner = {}; return false; }
+    owner.active = true;
+    owner.link = scope.link;
+    owner.firmware = att.epoch();
+    owner.attempt = att.attemptsStarted();
+    owner.keyInstalls = secInstalls;
+    owner.channel = tgtCh;
+    memcpy(owner.bssid, tgtBssid, sizeof(owner.bssid));
+    if (!sameTwoHomeSurvey()) { owner = {}; return false; }
+
+    const uint32_t args = uint32_t(uint8_t(country[0])) << 16 |
+                          uint32_t(uint8_t(country[1])) << 8;
+    if (requestSixScan(args)) { owner = {}; return false; }
+    sixScan.nativeDomain = scope.domain;
+    sixScan.nativeNext = now + MtkScanCache::freshMs;
+    char detail[176];
+    snprintf(detail, sizeof(detail), "queued link %llu ch %u target %u survey %llx replies %u",
+             (unsigned long long)owner.link, owner.channel, target,
+             (unsigned long long)owner.survey, scanCache.attached);
+    setProperty("MtkSixHomeSurvey", detail);
+    return true;
+}
+
+void MtkWlan::completeSupplementalScan(bool sameHome) {
     const unsigned replies=scanCache.attached;
     scanCache.attached=0;
     sixScan.menu={};
     if (scanCache.waiting) userScanPending=true;
     cmKick=true;
     scanNotify(replies,sameHome ? 0 : -1,(uint32_t)nBss);
+}
+
+void MtkWlan::completeRetainedFiveScan(bool sameHome) {
+    auto &owner = sixScanRetainedHome;
+    char detail[304];
+    snprintf(detail, sizeof(detail),
+             "scan %u seq %u ch %u rc %d coverage %u/%u peers %u grant %llu token %u sameHome %u released %u returnGrant %llu returnToken %u returnRc %d survey %llx",
+             sixScan.scans, sixScan.seq, sixScan.requestedChannel, owner.scanResult, sixScan.visited,
+             sixScan.count, sixScan.peerCount, owner.grant, owner.token, unsigned(sameHome),
+             unsigned(owner.released), owner.returnGrant, owner.returnToken, owner.returnResult,
+             (unsigned long long)owner.survey);
+    setProperty("MtkSixRetainedScan", detail);
+    if (!sameHome && owner.released && sameRetainedFiveLink()) {
+        // A failed return cannot keep the previous station advertised as
+        // live. Let the usual rejoin path restore this same saved network.
+        deauthPendingReason = 0;
+        deauthPendingObserved = false;
+        deauthPending = true;
+    }
+    if (sameHome && !owner.scanResult && sixScan.count && sixScan.visited == sixScan.count)
+        sixScan.nativePsc = owner.nextPsc;
+    owner = {};
+    completeSupplementalScan(sameHome);
+}
+
+bool MtkWlan::serviceRetainedFiveReturn() {
+    const auto &owner = sixScanRetainedHome;
+    if (!owner.returnGrant) return false;
+    const auto &g = joinParkGrant;
+    const uint64_t now = ioNowMs();
+    if (!sameRetainedFiveLink() || g.epoch != owner.returnGrant || joinRocTok != owner.returnToken ||
+        !g.sameTarget(owner.returnToken, tgtCh, tgtBssid) || now >= owner.returnUntil ||
+        (!g.pending && !g.granted)) {
+        completeRetainedFiveScan(false);
+        return true;
+    }
+    if (g.granted)
+        completeRetainedFiveScan(g.rfBand == MTK_RF_5G && g.active(now, owner.returnToken, tgtCh, tgtBssid) &&
+                                 g.lastConfirmed.matchesFiveHome(owner.returnGrant, owner.returnToken, tgtCh,
+                                                                 chBw == 2 ? chCenter : 0));
+    return true;
 }
 
 bool MtkWlan::sameSixScanHome() const {
@@ -1989,6 +2474,9 @@ void MtkWlan::finishSixScan(int rc) {
     if (sixScan.active) scanRunning=false;
     sixScan.active=sixScan.pending=sixScan.nativeFirst=false;
     const bool menu = sixScan.menu.replies != 0;
+    const bool twoHome = sixScan.twoHome.active;
+    const auto twoHomeOwner = sixScan.twoHome;
+    const bool twoHomeCurrent = twoHome && sameTwoHomeSurvey();
     const bool sameHome = sixScanHomeEpoch && sameSixScanHome() && beaconPmReady();
     if (sixScanHomeEpoch) {
         // A failed submit or timeout still owes the prior association its work channel.
@@ -2016,30 +2504,67 @@ void MtkWlan::finishSixScan(int rc) {
                  sixScan.scans,sixScan.menu.channel,rc,sixScan.menu.grant,sixScan.menu.token,
                  scanHomeLeaseEpoch,joinRocTok,returned,returned && joinParkGrant.active(ioNowMs(),joinRocTok,tgtCh,tgtBssid));
         setProperty("MtkSixMenuScan",report);
-        completeMenuScan(returned);
+        completeSupplementalScan(returned);
+    }
+    if (sixScanRetainedHome.grant) {
+        auto &owner = sixScanRetainedHome;
+        owner.scanResult = rc;
+        if (owner.released && retainedFiveScanCurrent(ioNowMs())) {
+            auto &g = joinParkGrant;
+            const uint64_t expected = g.epoch + 1;
+            owner.returnResult = roc(true, true, true);
+            if (g.epoch == expected && sameRetainedFiveLink() &&
+                g.sameTarget(joinRocTok, tgtCh, tgtBssid) && (g.pending || g.granted)) {
+                rocHeld = true;
+                owner.returnGrant = expected;
+                owner.returnToken = joinRocTok;
+                owner.returnUntil = ioNowMs() + 1500;
+                return;
+            }
+            scanBusy = false;
+        }
+        completeRetainedFiveScan(!owner.released && retainedFiveScanCurrent(ioNowMs()));
+    }
+    if (twoHome) {
+        char detail[208];
+        snprintf(detail, sizeof(detail),
+                 "scan %u rc %d coverage %u/%u peers %u target %u survey %llx sameHome %u",
+                 sixScan.scans, rc, sixScan.visited, sixScan.count, sixScan.peerCount,
+                 sixScan.freshestHint(sixDiscoveryMask(), ioNowMs()),
+                 (unsigned long long)twoHomeOwner.survey, unsigned(twoHomeCurrent));
+        setProperty("MtkSixHomeSurvey", detail);
+        if (MtkSixScan::completedTwoHome(twoHomeCurrent, rc, sixScan.count, sixScan.visited))
+            sixScan.nativePsc = twoHomeOwner.nextPsc;
+        sixScan.twoHome.active = false;
+        completeSupplementalScan(twoHomeCurrent);
     }
 }
 
 // The passive transaction owns its firmware sequence. The ordinary Native scan
 // still owns its completion, coverage, cache bookkeeping and retry counts.
 bool MtkWlan::serviceSixScan() {
+    if (!sixScan.active && (scanCache.partial.returnAt || scanCache.partial.returnGrantUntil)) return false;
+    if (serviceRetainedFiveReturn()) return true;
     if (!sixScan.pending && !sixScan.active) return false;
     programRxFilters(false);
     const uint64_t now=ioNowMs();
     const bool nativeFirst = sixScan.nativeFirst;
     const bool menu = sixScan.menu.replies != 0;
+    const bool retained = sixScanRetainedHome.grant != 0;
+    const bool twoHome = sixScan.twoHome.active;
+    const bool retainedCurrent = !retained || retainedFiveScanCurrent(now);
     if (sixScan.active) {
-        if (menu && !sixScan.done && sixScan.menu.cancelAt &&
-            (now >= sixScan.menu.cancelAt || !currentSixRequest() || !sameSixScanHome() ||
-             disconnectPending || switchPending || deauthPending)) {
+        auto &cancelAt = retained ? sixScanRetainedHome.cancelAt : sixScan.menu.cancelAt;
+        const bool cancelMenuOrRetained = (menu || retained) && !sixScan.done && cancelAt &&
+            (now >= cancelAt || !currentSixRequest() || !retainedCurrent ||
+             (menu && (!sameSixScanHome() || disconnectPending || switchPending || deauthPending)));
+        const bool cancelTwoHome = !sixScan.done && MtkSixScan::shouldCancelTwoHome(
+            twoHome, sameTwoHomeSurvey(), scanCache.hot(now), currentSixRequest());
+        if (cancelMenuOrRetained || cancelTwoHome) {
             // mt7925_mcu_cancel_hw_scan uses the low seven-bit sequence and UNI_SCAN_CANCEL tag 2.
             // After a failed/missing RESULT retain the scan until its own completion or baseline watchdog.
-            sixScan.menu.cancelAt = 0;
-            uint8_t cancel[12]={sixScan.seq, 0, 0,0, 2,0,8,0}, reply[52]={};
-            uint32_t size=0;
-            const int rc=uniCmd(UNI_SCAN_REQ,cancel,sizeof(cancel),false,reply,sizeof(reply),&size,500,true);
-            if (!rc && size==sizeof(reply) && reply[36]==1 && le16(reply+44)==UNI_SCAN_REQ &&
-                !le16(reply+48) && !le16(reply+50) && !sixScan.done) {
+            if (cancelMenuOrRetained) cancelAt = 0;
+            if (!cancelFirmwareScan(sixScan.seq) && !sixScan.done) {
                 finishSixScan(-12); return true;
             }
         }
@@ -2060,11 +2585,25 @@ bool MtkWlan::serviceSixScan() {
     if (menu && (!sameSixScanHome() || !menuScanCurrent() || !beaconPmReady())) {
         finishSixScan(-16); return true;
     }
+    if (twoHome && (!sameTwoHomeSurvey() || scanCache.hot(now))) {
+        finishSixScan(-16); return true;
+    }
+    if (retained && (!retainedCurrent || scanCache.hot(now) || sixScan.domain != sixDiscoveryMask())) {
+        finishSixScan(-16); return true;
+    }
     if (now >= sixScan.deadline || !currentSixRequest()) { finishSixScan(-16); return false; }
     if (scanRunning || (joinState && (joinState!=5 || !portOpen || !linkUp)) ||
         awdlRocHeld || awdlPmAsleep || ticks < awdlRadioUntil || disconnectPending || switchPending ||
         deauthPending || cmdTrace.active || dispatchTrace.depth || !workLoop || !workLoop->inGate()) return false;
-    if (rocHeld) {
+    if (retained && !sixScanRetainedHome.released) {
+        const int rc = releaseFiveScanGrant(500);
+        if (rc) { finishSixScan(rc); return true; }
+        sixScanRetainedHome.released = true;
+        if (!retainedFiveScanCurrent(ioNowMs()) || !currentSixRequest()) {
+            finishSixScan(-16); return true;
+        }
+    }
+    if (rocHeld && !retained && !twoHome) {
         // Only borrow the confirmed post-DHCP 5 GHz working grant. The original
         // JOIN, six GHz security and AWDL owners keep their existing waits.
         const auto &g = joinParkGrant;
@@ -2079,7 +2618,8 @@ bool MtkWlan::serviceSixScan() {
         }
     }
     const uint64_t mask=sixDiscoveryMask();
-    sixScan.plan(mask,sixScan.requestedChannel,now);
+    sixScan.plan(mask,sixScan.requestedChannel,now,
+                 retained ? sixScanRetainedHome.survey : twoHome ? sixScan.twoHome.survey : 0);
     sixScan.visited=0; sixScan.hits=0; sixScan.peerCount=0; ++sixScan.scans;
     if (!sixScan.count) { finishSixScan(-16); return !nativeFirst; }
     if (sixScan.domain!=mask) {
@@ -2099,7 +2639,9 @@ bool MtkWlan::serviceSixScan() {
     sixScan.active=scanRunning=true; sixScan.pending=sixScan.done=false;
     scanCache.earlyHome = {};
     sixScan.deadline=ioNowMs()+20000;
-    if (menu) sixScan.menu.cancelAt=ioNowMs()+1000; // one 120-ms dwell plus firmware scheduling/response time
+    // One 120-ms dwell plus firmware scheduling and response time.
+    if (menu) sixScan.menu.cancelAt=ioNowMs()+1000;
+    if (retained) sixScanRetainedHome.cancelAt=ioNowMs()+1000+160*(sixScan.count-1);
     uint8_t wire[MtkSixScan::WIRE];
     sixScan.request(wire);
     setProperty("MtkSixScan","passive-running");
@@ -2205,7 +2747,8 @@ void MtkWlan::scanCacheService() {
     const unsigned replies = scanCache.cached;
     scanCache.cached = 0;
     if (scanRunning || scanWanted || !canReuseScan(now, true)) {
-        if (scanRunning && !scanCache.partial.active && scanCache.looking && scanCache.running == scanScope() && !countryPending)
+        if (scanRunning && !scanCache.partial.active && !(scanCache.rxRecovery && rxRescan.homeOnly) &&
+            scanCache.looking && scanCache.running == scanScope() && !countryPending)
             scanCache.attached += replies;
         else { scanCache.waiting += replies; scanWanted = true; }
         return;
@@ -2221,24 +2764,186 @@ bool MtkWlan::connectedSixScan() const {
            ptkInstalled && !deauthPending && !disconnectPending && !switchPending && !countryPending;
 }
 
+int MtkWlan::cancelFirmwareScan(uint8_t seq) {
+    uint8_t cancel[12] = {seq, 0, 0, 0, 2, 0, 8, 0}, reply[52] = {};
+    uint32_t size = 0;
+    const int rc = uniCmd(UNI_SCAN_REQ, cancel, sizeof(cancel), false, reply, sizeof(reply), &size, 500, true);
+    if (rc) return rc;
+    return size == sizeof(reply) && reply[36] == 1 && le16(reply + 44) == UNI_SCAN_REQ &&
+           !le16(reply + 48) && !le16(reply + 50) ? 0 : -17;
+}
+
+int MtkWlan::yieldHomeForPartialScan() {
+    auto &partial = scanCache.partial;
+    auto &grant = joinParkGrant;
+    const uint64_t now = ioNowMs();
+    if (!(partial.scope == scanScope()) || partial.retainedGrant != grant.epoch ||
+        now < grant.tokenDeadline[uint8_t(rocTok + 1)]) return -16;
+    if (tgtRfBand == MTK_RF_5G) {
+        if (!retainFiveForPartialScan(now)) return -16;
+        const int rc = releaseFiveScanGrant(500);
+        if (!rc) {
+            scanBusy = true;
+            partial.yieldedHome = true;
+        }
+        return rc;
+    }
+    if (partial.recoveryProbe) {
+        if (!rxRescan.deferred || !(rxRescan.owner == rxRescanOwner()) ||
+            rxRescanOwnerBlock(now) || !sixRadioReady() || homeRenew.waiting()) return -16;
+    } else if (!smallScanOnSix(now)) return -16;
+    const auto owner = rxRescanOwner();
+    const int rc = abortJoinGrant(owner.token, 500);
+    if (rc) return rc;
+    if (!(partial.scope == scanScope()) || !(owner == rxRescanOwner()) ||
+        !grant.sameTarget(owner.token, tgtCh, tgtBssid)) return -17;
+    grant.clear();
+    joinRocPending = rocGrant = rocHeld = false;
+    scanBusy = true;
+    rocStatus = 0xff;
+    partial.yieldedHome = true;
+    return 0;
+}
+
+void MtkWlan::returnHomeAfterPartialScan(bool covered) {
+    auto &partial = scanCache.partial;
+    auto &grant = joinParkGrant;
+    partial.scanCovered = covered;
+    const bool five = tgtRfBand == MTK_RF_5G;
+    const bool eligible = five ? fiveHomeForPartialScan() : connectedSixScan() && sixRadioReady();
+    const bool same = partial.scope == scanScope() && partial.retainedGrant == grant.epoch &&
+                      grant.sameTarget(joinRocTok, tgtCh, tgtBssid);
+    const bool owned = !partial.recoveryProbe || (rxRescan.owner == rxRescanOwner() && !rxRescanLinkBlock());
+    if (same && eligible && owned &&
+        !rocHeld && !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep && ticks >= awdlRadioUntil &&
+        !joinRocPending) {
+        const uint64_t next = grant.epoch + 1;
+        const int rc = roc(true, true, true);
+        if (partial.scope == scanScope() && grant.epoch == next && grant.rfBand == tgtRfBand &&
+            grant.sameTarget(joinRocTok, tgtCh, tgtBssid) && (grant.pending || grant.granted)) {
+            partial.retainedGrant = next;
+            partial.returnGrantUntil = ioNowMs() + 1500;
+            rocHeld = true;
+            char detail[144];
+            if (partial.recoveryProbe) {
+                snprintf(detail, sizeof(detail), "seq %u returnGrant %llu token %u coverage %u rc %d",
+                         scanCache.seq, next, unsigned(joinRocTok), unsigned(covered), rc);
+                setProperty("MtkRxRescanHomeReturn", detail);
+            } else {
+                snprintf(detail, sizeof(detail), "ticket %llu returnGrant %llu token %u coverage %u rc %d",
+                         partial.ticket, next, unsigned(joinRocTok), unsigned(covered), rc);
+                setProperty(five ? "MtkPartialScanFiveReturn" : "MtkPartialScanSixReturn", detail);
+            }
+            return;
+        }
+        if (five && partial.scope == scanScope() && grant.epoch == next &&
+            grant.sameTarget(joinRocTok, tgtCh, tgtBssid) && fiveHomeForPartialScan()) {
+            deauthPendingReason = 0;
+            deauthPendingObserved = false;
+            deauthPending = true;
+        }
+    }
+    if (!rocHeld && !joinRocPending) scanBusy = false;
+    if (partial.recoveryProbe) failRecoveryScanReturn();
+    partial.result = -1;
+    partial.active = false;
+}
+
+void MtkWlan::failRecoveryScanReturn() {
+    scanCache.partial.recoveryProbe = false;
+    const bool same = rxRescan.owner.sameAssociation(rxRescanOwner()) && !rxRescanLinkBlock();
+    rxRescan.phase = same ? MtkRxRescan::Rejected : MtkRxRescan::OwnerChanged;
+    if (same && !joinParkGrant.active(ioNowMs(), joinRocTok, tgtCh, tgtBssid)) {
+        // Firmware retired the old grant. A failed return owes the station
+        // ordinary link recovery on the saved network.
+        deauthPendingReason = 0;
+        deauthPendingObserved = false;
+        deauthPending = true;
+    }
+}
+
 // One firmware scan of every channel in the domain (mt7925_mcu_hw_scan): wildcard SSID, active where allowed.
 // Results arrive as beacons / probe responses on the data ring (bssNote), the end as event SCAN_DONE.
-int MtkWlan::scanStart() {
+int MtkWlan::scanStart(bool recovery) {
     uint8_t ch[48];
     uint32_t flags[48], n2, n = domainChannels(ch, flags, &n2);
+    const bool homeRecovery = recovery && rxRescan.homeOnly;
     auto &partial = scanCache.partial;
+    if (homeRecovery) {
+        const uint64_t ticket = partial.ticket;
+        partial = {};
+        partial.ticket = ticket;
+        partial.scope = rxRescan.owner.scope;
+        partial.retainedGrant = rxRescan.owner.grant;
+        partial.sixGroup = uint64_t(1) << (tgtCh / 4);
+        partial.mode = MtkLegacyScanMode::Passive;
+        partial.active = partial.recoveryProbe = true;
+        ch[0] = tgtCh;
+        n = 1;
+        n2 = 0;
+    } else if (recovery && !n) return -16;
     if (partial.queued) {
         partial.queued = false;
-        MtkLegacyScanPlan plan;
-        if (partial.scope == scanScope() && !countryPending && linkUp && portOpen && ifEnabled &&
-            !deauthPending && !disconnectPending && !switchPending && !rocHeld &&
-            tgtRfBand == MTK_RF_2G && plan.select(partial.set,ch,flags,n,n2,dbdcOn,partial.mode)) {
-            memcpy(ch,plan.primary,plan.count);
-            n=plan.count;
-            n2=plan.two;
-            partial.active=true;
-        } else {
-            partial.result=-1;
+        bool coveredFromCache = false;
+        const uint64_t now = ioNowMs();
+        const bool sameGrant = partial.retainedGrant && partial.retainedGrant == joinParkGrant.epoch;
+        const bool retained = sameGrant && smallScanOnSix(now);
+        const bool retainedFive = sameGrant && retainFiveForPartialScan(now);
+        const bool ownRf2 = !partial.retainedGrant && !rocHeld && tgtRfBand == MTK_RF_2G;
+        const bool idle = partial.idlePassive && idleForPassiveScan();
+        const bool linked = !partial.idlePassive && (ownRf2 || retained || retainedFive) && linkUp && portOpen;
+        if (partial.scope == scanScope() && !countryPending && ifEnabled &&
+            !deauthPending && !disconnectPending && !switchPending && (linked || idle)) {
+            if (partial.named.count) {
+                // A country update also changes the scan scope. The 6 GHz
+                // command additionally requires the firmware's applied domain.
+                const uint64_t allowed = partial.sixGroup ? sixDiscoveryMask() : 0;
+                const bool validSix = !partial.sixGroup || (sixScan.domain == allowed && !(partial.sixGroup & ~allowed));
+                if (now < partial.namedUntil && validSix && (!ownRf2 || twoHomeForSixGroup())) {
+                    unsigned next;
+                    if (partial.sixGroup) {
+                        // Plan only the primaries that still lack an actual visit.
+                        // Recheck freshness after each return home, since scanning
+                        // the missing channels can take several seconds.
+                        const uint64_t missing = scanCache.missingNamedSixChannels(now, nBss < MTK_BSS_CACHE);
+                        coveredFromCache = !missing;
+                        partial.sixSegment = MtkSixScan::firstGroup(missing);
+                        next = MtkSixScan::groupChannels(partial.sixSegment, allowed, ch);
+                    } else {
+                        next = partial.named.next(ch);
+                    }
+                    if (next) {
+                        n = next;
+                        n2 = partial.named.band == MTK_RF_2G ? next : 0;
+                        partial.mode = partial.named.passive() ? MtkLegacyScanMode::Passive : MtkLegacyScanMode::Active;
+                        partial.yieldedHome = partial.scanCovered = partial.cancelTried = false;
+                        partial.active = true;
+                    }
+                }
+            } else if (partial.sixGroup) {
+                const uint64_t allowed = sixDiscoveryMask();
+                const bool sameHome = retained || retainedFive || (ownRf2 && twoHomeForSixGroup() && !scanCache.hot(now));
+                const unsigned planned = (sameHome || idle) && sixScan.domain == allowed
+                    ? MtkSixScan::groupChannels(partial.sixGroup, allowed, ch) : 0;
+                if (planned) {
+                    n = planned;
+                    n2 = 0;
+                    partial.active = true;
+                }
+            } else {
+                MtkLegacyScanPlan plan;
+                const bool heldWideRadio = retained || retainedFive;
+                if (plan.select(partial.set, ch, flags, n, n2, dbdcOn, partial.mode, heldWideRadio) &&
+                    (!heldWideRadio || plan.onlyTwo() || plan.atMostThreeChannels())) {
+                    memcpy(ch, plan.primary, plan.count);
+                    n = plan.count;
+                    n2 = plan.two;
+                    partial.active = true;
+                }
+            }
+        }
+        if (!partial.active) {
+            partial.result = coveredFromCache ? 1 : -1;
             if (!scanCache.waiting && scanCache.forceAssigned == scanCache.forced) return 0;
         }
     }
@@ -2251,29 +2956,43 @@ int MtkWlan::scanStart() {
         !rocHeld || previousLease != sixScan.menu.grant || parkAwaitRx || parkRelAtMs ||
         joinRocPending || rocParkWide || !joinParkGrant.active(ioNowMs(),joinRocTok,tgtCh,tgtBssid)))
         sixScan.menu={};
-    const int releaseRc = yieldHomeForScan();
+    // The RF2-only request leaves the confirmed RF5 grant on the other radio.
+    const bool scopedSix = homeRecovery || (partial.active && partial.sixGroup);
+    const bool fivePartial = partial.active && partial.retainedGrant && tgtRfBand == MTK_RF_5G;
+    const bool offHome = partial.active && partial.retainedGrant &&
+        (tgtRfBand == MTK_RF_5G || tgtRfBand == MTK_RF_6G) && n2 < n;
+    const int releaseRc = offHome ? yieldHomeForPartialScan() : fivePartial ? 0 : yieldHomeForScan();
     leaseRefresh.ordinaryReturned = 0;
     leaseRefresh.ordinaryYielded = !releaseRc && !rocHeld && !scanHomeLeaseEpoch ? previousLease : 0;
     static uint8_t sc[4 + 20 + 368 + 16 + 136 + 12];
     bzero(sc, sizeof(sc));
     uint8_t *w = sc;
     scanSeq = (uint8_t)((scanSeq % 0x7f) + 1);
-    bssGen++;
+    // Keep received BSSes from all segments in one ticket's generation.
+    if (!partial.active || !partial.named.count || !partial.named.offset) bssGen++;
     w[0] = (uint8_t)(0x80 | scanSeq);             // seq_num | band_idx << 7 (0xff truncates to 1)
     w += 4;
     put16(w, 1); put16(w + 2, 20);                // UNI_SCAN_REQ
-    const bool passive = partial.active && partial.passive();
+    const bool passive = homeRecovery || (partial.active && partial.passive());
     w[4] = passive ? 0 : 1;
     w[5] = passive ? 0 : 2;                       // Linux mt7925_mcu_hw_scan uses zero probes for passive scans
     w[6] = 1u << 5;                               // SCAN_FUNC_SPLIT_SCAN
     // mt7925_mcu_hw_scan leaves both dwell times at zero for firmware selection.
-    const bool firmwareDwell = connectedSixScan();
-    put16(w + 8, firmwareDwell ? 0 : 60);
+    const bool offchannel = partial.active && partial.yieldedHome;
+    const bool idlePassive = partial.active && partial.idlePassive;
+    const bool bounded = offchannel || scopedSix || idlePassive || (fivePartial && n <= 3);
+    // A verified channel visit on the concurrent RF2 radio can still
+    // miss a 100 TU beacon with the firmware's default short dwell.
+    const bool rf2BeaconDwell = partial.active && n2 == n &&
+        (passive || (connectedSixScan() && partial.named.length));
+    const bool firmwareDwell = connectedSixScan() && !offchannel && !homeRecovery && !rf2BeaconDwell;
+    const uint16_t minimumDwell = (scopedSix || idlePassive || rf2BeaconDwell) ? 120 : 60;
+    put16(w + 8, firmwareDwell ? 0 : minimumDwell);
     put16(w + 10, firmwareDwell ? 0 : 120);
     setNum("MtkSixLegacyFwDwell", firmwareDwell);
     w += 20;
     put16(w, 10); put16(w + 2, 368);              // UNI_SCAN_SSID
-    w[4] = 1;                                     // wildcard
+    mtkSetScanSsid(w, partial.named, partial.active && partial.named.length && !passive);
     w += 368;
     put16(w, 11); put16(w + 2, 16);               // UNI_SCAN_BSSID
     memset(w + 4, 0xff, 6);
@@ -2281,7 +3000,10 @@ int MtkWlan::scanStart() {
     put16(w, 12); put16(w + 2, 136);              // UNI_SCAN_CHANNEL
     w[4] = 4;                                     // specified channels
     w[5] = (uint8_t)n;
-    for (uint32_t k = 0; k < n; k++) { w[8 + 2 * k] = k < n2 ? 1 : 2; w[9 + 2 * k] = ch[k]; }
+    for (uint32_t k = 0; k < n; k++) {
+        w[8 + 2 * k] = scopedSix ? MTK_RF_6G : k < n2 ? MTK_RF_2G : MTK_RF_5G;
+        w[9 + 2 * k] = ch[k];
+    }
     const uint8_t *submittedList = w + 8;
     w += 136;
     put16(w, 14); put16(w + 2, 12);               // UNI_SCAN_MISC
@@ -2289,29 +3011,47 @@ int MtkWlan::scanStart() {
     scanDoneAt = 0;
     scanStartedAt = ticks;
     cmLastScanAt = ticks;
-    const unsigned waitForFull = partial.active ? scanCache.waiting : 0;
-    if (partial.active) scanCache.waiting = 0;
+    const bool privateScan = partial.active || homeRecovery;
+    const unsigned waitForFull = privateScan ? scanCache.waiting : 0;
+    if (privateScan) scanCache.waiting = 0;
     scanCache.start(scanScope(), scanSeq, (uint8_t)n);
+    scanCache.rxRecovery = recovery;
+    if (recovery) rxRescan.seq = scanSeq;
     if (scanCache.activeForce) memcpy(scanCache.earlyHome.peer,tgtBssid,6);
     scanCache.waiting += waitForFull;
     scanCache.physicalDoneMs=0;
     if (partial.active) partial.generation=bssGen;
-    if (!partial.active) {
+    if (!privateScan) {
         for (unsigned i = 0; i < n; ++i)
             mtk_scan_add(&scanCache.submitted, submittedList[2 * i], submittedList[2 * i + 1]);
     }
     scanPhysicalStartMs = ioNowMs();
     setNum("MtkPhysicalScanStartMs", scanPhysicalStartMs, 64);
-    int rc = releaseRc ? releaseRc : uniCmd(UNI_SCAN_REQ, sc, sizeof(sc), false, nullptr, 0, nullptr);
+    int rc = releaseRc ? releaseRc : uniCmd(UNI_SCAN_REQ, sc, sizeof(sc), false, nullptr, 0, nullptr,
+                                           recovery || bounded ? 250 : 3000, recovery || bounded, recovery);
+    // A failed fetch or missed ACK may already have started this scan. Keep
+    // this sequence in flight, without handing it to the ordinary retry path.
+    if (recovery) {
+        rxRescan.command = rc;
+        if (rc == -11 || rc == -12) rc = 0;
+        if (rc) scanCache.rxRecovery = false;
+    }
+    if (bounded && (rc == -11 || rc == -12)) rc = 0;
     const bool partialFailed = rc && partial.active;
     if (rc) {
         scanCache.failedStart();
-        if (partialFailed) { partial.result=-1; partial.active=false; }
+        if (partialFailed) {
+            if (offchannel) returnHomeAfterPartialScan(false);
+            else {
+                partial.result = -1;
+                partial.active = partial.recoveryProbe = false;
+            }
+        }
     } else if (scanCache.activeForce) scanCache.forceAssigned=scanCache.activeForce;
     setNum("MtkW4ScanReq", (uint32_t)rc);
     // what the request asked for: the firmware only scans 5 GHz when DBDC let it keep that band (MtkW4Dbdc == 0)
     scanCh24 = n2;
-    scanCh5 = n - n2;
+    scanCh5 = scopedSix ? 0 : n - n2;
     setNum("MtkW4ScanCh24", scanCh24);
     setNum("MtkW4ScanCh5", scanCh5);
     if (rc) {
@@ -2319,7 +3059,8 @@ int MtkWlan::scanStart() {
         if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }   // the fallback must not wait forever
         if (partialFailed) {
             scanWanted = scanCache.waiting || scanCache.forced != scanCache.forceAssigned;
-            return 0; // Its own ticket reports failure; never retry it as a new full scan.
+            if (homeRecovery && !offchannel) return rc;
+            return 0; // The operation has an independent return/result path.
         }
         if (!scanRetryOn && scanCache.activeForce) {
             scanCache.forceAssigned=scanCache.activeForce;
@@ -2384,6 +3125,74 @@ void MtkWlan::scanService() {
         scanWakePublished = scanWake.pid;
         publishScanWake();
     }
+    auto &partial = scanCache.partial;
+    if (partial.returnGrantUntil) {
+        const uint64_t now = ioNowMs();
+        const auto &grant = joinParkGrant;
+        const bool five = tgtRfBand == MTK_RF_5G;
+        const bool stableLink = five ? fiveHomeForPartialScan() : !rxRescanLinkBlock();
+        const bool current = partial.scope == scanScope() && stableLink &&
+                             !countryPending && partial.retainedGrant == grant.epoch &&
+                             grant.sameTarget(joinRocTok, tgtCh, tgtBssid);
+        if (current && grant.pending && now < partial.returnGrantUntil) return;
+        const bool confirmed = current && (five ? retainFiveForPartialScan(now) : !rxRescanOwnerBlock(now));
+        partial.returnGrantUntil = 0;
+        if (confirmed) {
+            if (partial.recoveryProbe) {
+                if (rxRescan.returnedTo(rxRescanOwner())) {
+                    rxRescan.complete(scanCache.seq, now, partial.scanCovered, rxPackets,
+                                      leasePeerPackets(), rxRescan.homeTerminal);
+                    partial.recoveryProbe = false;
+                } else failRecoveryScanReturn();
+                partial.active = false;
+            } else {
+                partial.returnAt = now;
+                if (five && ipHomeDone && ipHomeWide && ipHomeEpoch && grant.epoch > ipHomeEpoch)
+                    scanHomeLeaseEpoch = grant.epoch;
+            }
+        } else {
+            // Release only this transaction's failed request. A newer
+            // association owns its own grant and is never touched here.
+            if (current && !grant.granted) {
+                const int rc = grant.pending ? abortJoinGrant(joinRocTok, 500) : 0;
+                if (!rc && partial.scope == scanScope() && partial.retainedGrant == grant.epoch &&
+                    grant.sameTarget(joinRocTok, tgtCh, tgtBssid)) {
+                    joinParkGrant.clear();
+                    joinRocPending = rocGrant = rocHeld = scanBusy = false;
+                    rocStatus = 0xff;
+                }
+            }
+            if (five && partial.scope == scanScope() && partial.retainedGrant == grant.epoch &&
+                fiveHomeForPartialScan()) {
+                deauthPendingReason = 0;
+                deauthPendingObserved = false;
+                deauthPending = true;
+            }
+            if (partial.recoveryProbe) failRecoveryScanReturn();
+            partial.result = -1;
+            partial.active = false;
+        }
+    }
+    if (partial.returnAt) {
+        const uint64_t now = ioNowMs();
+        const bool five = tgtRfBand == MTK_RF_5G;
+        const bool two = partial.sixGroup && !partial.retainedGrant && tgtRfBand == MTK_RF_2G;
+        const uint64_t beacon = five || two
+            ? associatedBeacon.lastOn(tgtCh, tgtRfBand, now, rxAmsduGeneration, tgtBssid)
+            : __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
+        const bool current = partial.scope == scanScope() && (two ? twoHomeForSixGroup() :
+            partial.retainedGrant == joinParkGrant.epoch &&
+            (five ? retainFiveForPartialScan(now) : !rxRescanOwnerBlock(now) && sixRadioReady()));
+        const int result = partial.homeResult(current, now, beacon);
+        if (!result) return;
+        char info[112];
+        snprintf(info, sizeof(info), "ticket %llu grant %llu afterMs %llu beaconMs %llu result %d",
+                 partial.ticket, partial.retainedGrant, partial.returnAt, beacon, result);
+        setProperty("MtkPartialScanHome", info);
+        finishPartialScan(result);
+        cmKick = true;
+        if (partial.queued) return;
+    }
     // Safety net for the MT7927 DBDC change: if the firmware does not take the DBDC configuration, complete scans stop
     // arriving altogether (the 2.4 GHz results used to come from those same scans). After two scans in a row without
     // SCAN_DONE, DBDC is switched off again and the domain is re-sent, so the pre-change behaviour comes back in the
@@ -2408,19 +3217,40 @@ void MtkWlan::scanService() {
         return;
     }
     if (scanRunning) {
+        const bool recovery = scanCache.rxRecovery;
+        const bool homeRecovery = recovery && rxRescan.homeOnly;
+        const bool five = partial.retainedGrant && tgtRfBand == MTK_RF_5G && scanCache.channels <= 3;
+        const bool idlePassive = partial.active && partial.idlePassive;
+        const bool bounded = homeRecovery || idlePassive || (partial.active && (partial.yieldedHome || partial.sixGroup || five));
+        const uint64_t now = ioNowMs();
+        const uint64_t elapsed = now - scanPhysicalStartMs;
+        bool cancelled = false;
+        bool &cancelTried = homeRecovery ? rxRescan.cancelTried : partial.cancelTried;
+        if (bounded && !scanDone && !cancelTried && elapsed >= MtkScanCache::Partial::cancelMs) {
+            cancelTried = true;
+            const int rc = cancelFirmwareScan(scanCache.seq);
+            cancelled = !rc && !scanDone;
+            setNum(homeRecovery ? "MtkRxRescanHomeCancelRc" :
+                   five ? "MtkPartialScanFiveCancelRc" : "MtkPartialScanSixCancelRc", (uint32_t)rc);
+        }
         if (scanDone && !scanDoneAt) {
             scanDoneAt = ticks;
             scanCache.physicalDoneMs=ioNowMs();
             setNum("MtkPhysicalScanDoneMs", scanCache.physicalDoneMs, 64);
         }
-        bool finish = (scanDoneAt && ticks - scanDoneAt >= SCAN_SETTLE_TICKS) || ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
+        const bool timedOut = recovery ? now >= rxRescan.deadline :
+            bounded ? elapsed >= MtkScanCache::Partial::timeoutMs : ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
+        const bool settled = scanDoneAt && (bounded
+            ? now >= scanCache.physicalDoneMs && now - scanCache.physicalDoneMs >= MtkScanCache::Partial::settleMs
+            : ticks - scanDoneAt >= SCAN_SETTLE_TICKS);
+        const bool finish = settled || timedOut || cancelled;
         if (!finish) return;
         scanRunning = false;
         scanFinishedAt = ticks;
         scanEverDone = true;
         if (!firstScanDoneAt) firstScanDoneAt = ticks;
         if (!scanDoneAt) scanFails++;
-        if (dbdcOn) {                           // consecutive completed scans without SCAN_DONE
+        if (dbdcOn && !idlePassive) {             // consecutive ordinary scans without SCAN_DONE
             if (preserveBand && !scanDoneAt) setNum("MtkDbdcLiveGuard", 1);
             if (scanDoneAt || preserveBand) dbdcFailScans = 0;
             else if (dbdcFailScans < 0xff && ++dbdcFailScans >= 2 && !dbdcRolledBack) dbdcRollbackWanted = true;
@@ -2430,41 +3260,140 @@ void MtkWlan::scanService() {
         publishScan();
         if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
         scanCache.finish(ioNowMs(), scanScope(), scanDoneAt && (nBss || scanCache.partial.active));
-        publishPhysicalReceipt();
+        if (recovery) scanCache.rxRecovery = false;
         if (scanCache.forced != scanCache.forceAssigned || scanCache.waiting) scanWanted=true;
+        if (homeRecovery) {
+            const bool covered = scanCache.lastVerified && scanCache.lastVisited == 1 &&
+                                 scanCache.physicalDoneMs <= rxRescan.deadline;
+            rxRescan.homeTerminal = cancelled || (scanCache.sawBasic && scanDoneAt);
+            char detail[192];
+            snprintf(detail, sizeof(detail), "seq %u ch %u grant %llu startMs %llu doneMs %llu coverage %u/1 verified %u terminal %u cancelled %u",
+                     scanCache.seq, rxRescan.owner.scope.channel, rxRescan.owner.grant, scanPhysicalStartMs,
+                     scanDoneAt ? scanCache.physicalDoneMs : 0, scanCache.lastVisited,
+                     unsigned(covered), unsigned(rxRescan.homeTerminal), unsigned(cancelled));
+            setProperty("MtkRxRescanHome", detail);
+            returnHomeAfterPartialScan(covered);
+            scanCache.lastVerified = false;
+            scanCache.completeAt = scanCache.twoHomeAt = 0;
+            if (scanCache.waiting) userScanPending = true;
+            return; // It cannot satisfy a Native or full-domain scan request.
+        }
+        if (recovery) {
+            const bool matched = scanCache.lastVerified && scanCache.physicalDoneMs <= rxRescan.deadline;
+            rxRescan.complete(scanCache.seq, ioNowMs(), matched, rxPackets, leasePeerPackets());
+        }
+        publishPhysicalReceipt();
         if (scanCache.partial.active) {
-            scanCache.partial.result=scanCache.lastVerified ? 1 : -1;
+            const bool completed = partial.completed(scanCache.lastVerified, scanCache.lastVisited, scanCache.lastChannels);
+            if (partial.yieldedHome) {
+                returnHomeAfterPartialScan(completed);
+            } else {
+                const bool awaitHome = completed && !idlePassive && (partial.retainedGrant || partial.sixGroup);
+                if (awaitHome) partial.returnAt = ioNowMs();
+                else finishPartialScan(completed ? 1 : -1);
+            }
             scanCache.lastVerified=false; // Only its dedicated receipt certifies these channels.
-            scanCache.partial.active=false;
             scanCache.completeAt=scanCache.twoHomeAt=0; // Never reuse a partial sweep as a whole-domain scan.
             if (scanCache.waiting) userScanPending=true;
             cmKick=true;
             return;
         }
         publishScanReceipt();
-        if (menuScanTail()) return;
-        if (scanCache.lastVerified) {
+        if (!recovery && (menuScanTail() || retainedFiveScanTail() || twoHomeSurveyTail())) return;
+        if (!recovery && scanCache.lastVerified) {
             holdWorkChannel();
             if (leaseRefresh.ordinaryYielded && scanHomeLeaseEpoch == leaseRefresh.ordinaryYielded + 1) {
                 leaseRefresh.ordinaryReturned = scanHomeLeaseEpoch;
                 leaseRefresh.returnedPeer = leasePeerPackets();
             }
         }
-        restoreScanHome();
+        if (!recovery) restoreScanHome();
         const unsigned replies = scanCache.attached;
         scanCache.attached = 0;
         // Preserve unsolicited hardware completions only when no native request is waiting
         // for a different physical scan. Native v2 has no transaction identifier.
-        if (replies || (!scanCache.waiting && !scanCache.cached))
+        if (replies || (!recovery && !scanCache.waiting && !scanCache.cached))
             scanNotify(replies ? replies : 1, scanDoneAt ? 0 : -1, (uint32_t)nBss);
         if (scanCache.waiting) userScanPending = true;
-        cmKick = true;
+        if (!recovery || replies) cmKick = true;
         return;
     }
     if (scanWanted && !fwDead && (joinState == 0 || joinState == 5)) {
+        if (partial.queued && partial.named.count &&
+            (ioNowMs() >= partial.namedUntil || !(partial.scope == scanScope()))) {
+            partial.queued = false;
+            partial.result = -1;
+            if (!scanCache.waiting && scanCache.forced == scanCache.forceAssigned && !userScanPending) {
+                scanWanted = false;
+                return;
+            }
+        }
+        // Retain waiting tickets, but let an already-matured RX decision
+        // settle before starting a new ordinary sweep on the same radio.
+        if (rxRescan.deferred || (tgtRfBand == MTK_RF_6G && homeRenew.waiting())) return;
         // d40: a pending AWDL window outranks our own background scan. scanWanted is left set so the scan
         // happens as soon as the reservation lapses, not never.
         if (ticks < awdlRadioUntil) { awdlScanYields++; return; }
+        // A full-domain sweep can hold the MT7927 away from its 6 GHz EHT160
+        // home channel for many seconds. Do not start one in the middle of real
+        // traffic: this has correlated with AP TX falling to 6 Mbps and the
+        // peer RX ring stopping. Keep scanWanted set so discovery resumes after
+        // the existing short traffic-quiet window.
+        const uint64_t scanNow = ioNowMs();
+        const bool associated = joinState == 5 && linkUp && portOpen;
+        if (partial.queued && partial.queuedBehindScanAt) {
+            const bool two = (partial.sixGroup || partial.named.count) &&
+                !partial.retainedGrant && tgtRfBand == MTK_RF_2G;
+            const bool five = partial.retainedGrant && tgtRfBand == MTK_RF_5G;
+            const bool current = partial.scope == scanScope() && (two ? twoHomeForSixGroup() :
+                partial.retainedGrant == joinParkGrant.epoch && !countryPending &&
+                (five ? fiveHomeForPartialScan(partial.waitingForFiveKeyTx) : !rxRescanOwnerBlock(scanNow)));
+            const uint64_t beacon = two || five
+                ? associatedBeacon.lastOn(tgtCh, tgtRfBand, scanNow, rxAmsduGeneration, tgtBssid)
+                : __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
+            const bool ready = two || five ? !scanCache.hot(scanNow) && (!five || retainFiveForPartialScan(scanNow)) :
+                                              smallScanOnSix(scanNow);
+            const int readiness = partial.queuedHomeResult(current,
+                beacon > partial.queuedBehindScanAt && ready, scanNow);
+            if (!readiness) return;
+            if (partial.waitingForFiveKeyTx) {
+                char detail[144];
+                snprintf(detail, sizeof(detail), "ticket %llu atMs %llu beaconMs %llu result %d",
+                         partial.ticket, scanNow, beacon, readiness);
+                setProperty("MtkPartialScanFiveKeyWait", detail);
+            }
+            partial.queuedBehindScanAt = 0;
+            partial.waitingForFiveKeyTx = false;
+            if (readiness < 0) {
+                partial.result = -1;
+                partial.queued = false;
+                if (!scanCache.waiting && scanCache.forced == scanCache.forceAssigned && !userScanPending) {
+                    scanWanted = false;
+                    return;
+                }
+            }
+        }
+        if (scanCache.deferConnectedSweep(scanNow, associated)) {
+            if (!scanCache.loadDeferred) {
+                scanCache.loadDeferred = true;
+                scanCache.loadDeferredAt = scanNow;
+                ++scanCache.loadDeferrals;
+                char detail[128];
+                snprintf(detail, sizeof(detail), "deferred count %u at_ms %llu", scanCache.loadDeferrals,
+                         (unsigned long long)scanNow);
+                setProperty("MtkScanLoadGate", detail);
+            }
+            return;
+        }
+        if (scanCache.loadDeferred) {
+            char detail[160];
+            snprintf(detail, sizeof(detail), "resumed count %u at_ms %llu quiet_ms %llu", scanCache.loadDeferrals,
+                     (unsigned long long)scanNow,
+                     (unsigned long long)(scanNow - scanCache.loadDeferredAt));
+            setProperty("MtkScanLoadGate", detail);
+            scanCache.loadDeferred = false;
+            scanCache.loadDeferredAt = 0;
+        }
         // d69 (issue112): back off after a failed start instead of dropping the request, and never drop it at all:
         // scanStart() clears its own state, so a -12/-13 here used to leave wanted false and no scan was ever retried.
         if ((int32_t)(ticks - scanRetryAt) < 0) return;

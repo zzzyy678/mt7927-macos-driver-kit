@@ -123,6 +123,12 @@ const char *resultName(uint32_t r) {
 // it is one class-level flag rather than a file-local static: the two functions live in different translation units.
 bool MtkWlan::awdlPmAsleep = false;
 
+bool MtkWlan::fiveSaeAssocComeback() const {
+    return isMt7927 && tgtRfBand == MTK_RF_5G && wantSae && saeBeacon.rsneLen &&
+           !saeBeacon.profileError && saeAuth.phase == MTK_SAE_ACCEPTED &&
+           saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted();
+}
+
 // While waiting for an auth / assoc response: a management frame from the AP to us with fc byte 0 == wantFc
 void MtkWlan::noteMgmt(const uint8_t *p, uint32_t len) {
     if (noteSaeMgmt(p, len)) return;
@@ -149,8 +155,16 @@ void MtkWlan::noteMgmt(const uint8_t *p, uint32_t len) {
         if (!openAuthReply && !saeAssocReply) return;
     }
     uint32_t n = len - off;
-    if (tgtRfBand == MTK_RF_6G && wantFc == 0x10 && le16(f + 26) == 30)
-        sixComeback.waiting = MtkSixAssocComeback::read(f + 30, n - 30, ioNowMs(), sixComeback.retryAt);
+    if (wantFc == 0x10 && le16(f + 26) == MtkAssocComeback::temporaryRejection) {
+        const bool five = fiveSaeAssocComeback();
+        if (five && p[13] != tgtCh) return;
+        if (five || tgtRfBand == MTK_RF_6G) {
+            const uint64_t now = ioNowMs();
+            const bool valid = MtkAssocComeback::read(f + 30, n - 30, now, assocComeback.retryAt);
+            assocComeback.grantEpoch = joinParkGrant.epoch;
+            assocComeback.waiting = valid && (!five || assocComeback.retryAt - now <= MtkAssocComeback::maxFiveWaitMs);
+        }
+    }
     if (wantFc == 0x10 && le16(f + 26) == 0) {
         if (tgtRfBand==MTK_RF_6G && wantOwe) {
             MtkOwePeerIes response;
@@ -897,8 +911,7 @@ int MtkWlan::roc(bool acquire, bool renewHome, bool exactAck) {
         if (exactAck) {
             uint8_t ack[52] = {}; uint32_t len = 0;
             int rc = uniCmd(UNI_ROC, req, sizeof(req), false, ack, sizeof(ack), &len, 500, true);
-            if (!rc && (len != sizeof(ack) || ack[36] != 1 || le16(ack + 44) != UNI_ROC ||
-                        le16(ack + 48) || le16(ack + 50))) rc = -17;
+            if (!rc && !mtkRocResultOk(ack, len)) rc = -17;
             joinRocRc = (uint32_t)rc;
         } else {
             joinRocRc = (uint32_t)uniCmd(UNI_ROC, req, sizeof(req), false, nullptr, 0, nullptr, 3000, true);
@@ -936,16 +949,25 @@ int MtkWlan::yieldHomeForScan() {
                            parkRestoreToken == joinRocTok && g.lastConfirmed.epoch == g.epoch;
     if (scanHomeLeaseEpoch != g.epoch && !recovered) return 0;
     if (!beaconPmReady() || countryPending) return -16;
-    const uint64_t owner = g.epoch;
-    const uint8_t token = joinRocTok;
-    const uint32_t attempt = att.attemptsStarted();
+    return releaseFiveScanGrant(3000);
+}
+
+int MtkWlan::abortJoinGrant(uint8_t token, int timeoutMs) {
     uint8_t abort[16], reply[52] = {};
     uint32_t len = 0;
     mtkRocBuildAbort(abort, BSS_IDX, token);
     ++rocAbortCount;
-    int rc = uniCmd(UNI_ROC, abort, sizeof(abort), false, reply, sizeof(reply), &len, 3000, true);
-    if (!rc && (len != sizeof(reply) || reply[36] != 1 || le16(reply + 44) != UNI_ROC ||
-                le16(reply + 48) || le16(reply + 50))) rc = -17;
+    const int rc = uniCmd(UNI_ROC, abort, sizeof(abort), false, reply, sizeof(reply), &len, timeoutMs, true,
+                          timeoutMs != 3000);
+    return !rc && !mtkRocResultOk(reply, len) ? -17 : rc;
+}
+
+int MtkWlan::releaseFiveScanGrant(int timeoutMs) {
+    auto &g = joinParkGrant;
+    const uint64_t owner = g.epoch;
+    const uint8_t token = joinRocTok;
+    const uint32_t attempt = att.attemptsStarted();
+    int rc = abortJoinGrant(token, timeoutMs);
     if (owner != g.epoch || attempt != att.attemptsStarted() || token != joinRocTok ||
         !g.sameTarget(token, tgtCh, tgtBssid) || !linkUp || !portOpen) rc = -17;
     setNum("MtkScanHomeYieldRc", (uint32_t)rc);
@@ -1048,8 +1070,7 @@ void MtkWlan::serviceLeaseRefresh() {
     if (!guarded || (repeat && (!r.repeatAllowed(now) || !leaseRefreshCurrent())) || !rocHeld || joinRocPending || awaitingOtherGrant ||
         !ipHomeEpoch || g.epoch <= ipHomeEpoch || scanHomeLeaseEpoch != g.epoch ||
         !g.active(now,joinRocTok,tgtCh,tgtBssid) || !narrowRequest ||
-        c.epoch != g.epoch || c.token != joinRocTok || c.primary != tgtCh ||
-        c.sco || !((!c.width && c.center == tgtCh) || (c.width == 1 && c.center == chCenter)) ||
+        !c.matchesFiveHome(g.epoch, joinRocTok, tgtCh, chCenter) ||
         g.tokenDeadline[uint8_t(joinRocTok+1)] > now || rocTok != joinRocTok || rocWideCfgWord) {
         r.detector.pause(); r.clearStable(); return;
     }
@@ -1274,8 +1295,7 @@ bool MtkWlan::waitForSixCnm() {
         snprintf(key,sizeof(key),"MtkSixPreAuthCnmPacket%u",i);
         setProperty(key,q.table.raw[i],q.table.sizes[i]);
     }
-    // The verified 5 GHz live peer had dw0=36406263,dw1=d7285800 for
-    // 00:58:28:d7:63:62. RF3 must select :63 on WCID 1 as well as the radio.
+    // Check that the station-table entry selects the same peer as the live grant.
     if (mmio && live) {
         const uint32_t selector = 0x820d4370, entry = 0x820d8000u | (uint32_t(AP_WCID)<<8);
         const uint32_t before = rr(selector), d0 = rr(entry), d1 = rr(entry+4), after = rr(selector);
@@ -1505,7 +1525,8 @@ uint8_t *MtkWlan::assocIes(uint8_t *p, bool ht, bool &ehtOffered) {
             mtk_owe_write_dh(&oweExchange,oweDh,sizeof(oweDh))!=sizeof(oweDh))) return nullptr;
         const size_t n = heActive ? mtkSixAssocBody(p, 320 - 24, (const uint8_t *)tgtSsid, tgtSsidLen,
                                                    sixStationRsn, sixStationRsnLen, he160Active,
-                                                   assoc20Only, heRuMap, heNoOmi, suBfee, offer, wantOwe ? oweDh : nullptr) : 0;
+                                                   assoc20Only, heRuMap, heNoOmi, suBfee, offer, wantOwe ? oweDh : nullptr,
+                                                   &beaconEht) : 0;
         ehtOffered = n && offer;
         return n ? p + n : nullptr;
     }
@@ -1601,7 +1622,7 @@ void MtkWlan::resetSae() {
     oweStarted=oweKeysReady=oweReplyValid=oweReplyHasId=false;
     mtk_zero(&saeRx, sizeof(saeRx));
     saeEpoch = saeAttempt = saeUntil = saeLastTx = 0;
-    sixComeback = {};
+    assocComeback = {};
     saeConfirmQueued = false;
     sixStationRsnLen = 0;
 }
@@ -2043,8 +2064,10 @@ void MtkWlan::joinService() {
             wantFc = 0;
             if (joinHtPass) setNum("MtkW8AssocHtStatus", st);
             setNum("MtkW5AssocStatus", st);
-            if (st == 30 && tgtRfBand == MTK_RF_6G) {
-                if (!sixComeback.waiting || joinTries >= JOIN_TRIES) joinFail(MTK_JOIN_ASSOC_REJECT);
+            if (st == MtkAssocComeback::temporaryRejection &&
+                (tgtRfBand == MTK_RF_6G || fiveSaeAssocComeback())) {
+                if (!assocComeback.waiting || joinTries >= JOIN_TRIES) joinFail(MTK_JOIN_ASSOC_REJECT);
+                else if (tgtRfBand == MTK_RF_5G) setNum("MtkFiveAssocComebackAtMs", assocComeback.retryAt, 64);
                 return;
             }
             if (st) {
@@ -2210,22 +2233,41 @@ void MtkWlan::joinService() {
             }
             return;
         }
-        if (sixComeback.waiting) {
+        if (assocComeback.waiting) {
             const uint64_t now = ioNowMs();
             if (disconnectPending || switchPending || deauthPending) return;
-            if (tgtRfBand != MTK_RF_6G || !((wantSae && saeAuth.phase==MTK_SAE_ACCEPTED) || (wantOwe && oweStarted)) ||
-                saeEpoch != att.epoch() || saeAttempt != att.attemptsStarted() || !sixPowerVerified ||
-                !sixRadioReady() || joinParkGrant.rfBand != MTK_RF_6G ||
+            const bool six = tgtRfBand == MTK_RF_6G;
+            const bool compatible = six ?
+                ((wantSae && saeAuth.phase == MTK_SAE_ACCEPTED) || (wantOwe && oweStarted)) &&
+                saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted() &&
+                sixPowerVerified && sixRadioReady() && assocComeback.retryAt < sixPowerUntil :
+                fiveSaeAssocComeback() && rocHeld && !joinRocPending &&
+                assocComeback.grantEpoch == joinParkGrant.epoch;
+            if (!compatible || joinParkGrant.rfBand != tgtRfBand ||
                 !joinParkGrant.active(now, joinRocTok, tgtCh, tgtBssid) ||
-                sixComeback.retryAt >= joinParkGrant.deadline || sixComeback.retryAt >= sixPowerUntil) {
+                assocComeback.retryAt >= joinParkGrant.deadline) {
                 joinFail(MTK_JOIN_ROC);
                 return;
             }
-            if (now >= sixComeback.retryAt) {
-                sixComeback = {};
+            if (now >= assocComeback.retryAt) {
+                assocComeback = {};
+                const uint32_t previousTx = assocTx;
                 sendAssoc();
+                if (!six && assocTx != previousTx) {
+                    if (ehtRequested)
+                        assocComeback.holdFiveResponse(ioNowMs(), joinParkGrant.epoch, joinParkGrant.deadline);
+                    setNum("MtkFiveAssocComebackRetryMs", now, 64);
+                }
             }
             return;
+        }
+        // A 5 GHz AP can accept the comeback retry after the ordinary EHT
+        // timer has expired. Keep listening for that reply before replacing
+        // the request with HE and starting a second exchange on the AP.
+        if (assocComeback.responseUntil && ehtRequested && fiveSaeAssocComeback() && rocHeld && !joinRocPending) {
+            const uint64_t now = ioNowMs();
+            if (assocComeback.awaitingFiveResponse(now, joinParkGrant.epoch) &&
+                joinParkGrant.active(now, joinRocTok, tgtCh, tgtBssid)) return;
         }
         if ((int32_t)(ticks - joinPhaseEnd) >= 0) {
             if (ehtRequested) {
@@ -2322,6 +2364,7 @@ void MtkWlan::joinUp() {
                         assocPeer.supp ? MTK_ASSOC_PHY_G : MTK_ASSOC_PHY_B;
     const uint64_t association = ehtPeerKey(tgtBssid) | (uint64_t(phy) << 48) |
                                  (uint64_t(++authorizationSerial) << 56);
+    linkTx.authorize();
     __atomic_store_n(&authorizedPhy, association, __ATOMIC_RELEASE);
     secRetries = 0;                             // a completed join earns the full #1103 retry budget again
     linkUpAt = ticks;
@@ -2672,7 +2715,8 @@ int MtkWlan::coreScan(bool native, bool repeatedWildcard) {
     if (native) {
         if (scanCache.waiting + scanCache.attached + scanCache.cached >= 128) return -2;
         ++scanCache.native;
-        if (scanRunning && !scanCache.partial.active && scanCache.looking && scanCache.running == scanScope() && !countryPending) {
+        if (scanRunning && !scanCache.partial.active && !(scanCache.rxRecovery && rxRescan.homeOnly) &&
+            scanCache.looking && scanCache.running == scanScope() && !countryPending) {
             ++scanCache.attached; ++scanCache.joined;
             userScanPending = true;
             return 0;
@@ -2940,14 +2984,25 @@ uint32_t MtkWlan::coreResults(mtk_scan_result *out, uint32_t max) {
 int MtkWlan::coreGetBss(uint32_t index, mtk_bss_info *out, const MtkScanCache::Partial *partial) {
     if (!out || (int)index >= nBss) return -1;
     bool used[MTK_BSS_CACHE] = {};
+    const bool witnessedSix = partial && partial->sixGroup && (partial->named.count || partial->sixCacheHit);
+    const uint64_t now = witnessedSix ? ioNowMs() : 0;
     int best = -1;
     for (uint32_t n = 0; n <= index; n++) {
         best = -1;
         int bestScore = 0;
         for (int i = 0; i < nBss; i++) {
             if (used[i]) continue;
-            if (partial && (bss[i].seenGen != partial->generation ||
-                !mtk_scan_has(&partial->set, bss[i].rfBand, bss[i].ch))) continue;
+            if (partial) {
+                const auto &entry = bss[i];
+                if (partial->named.length && !partial->named.matches(entry.ssid, entry.ssidLen)) continue;
+                const bool selected = partial->sixGroup
+                    ? entry.rfBand == MTK_RF_6G && MtkSixScan::permits(partial->sixGroup, entry.ch)
+                    : mtk_scan_has(&partial->set, entry.rfBand, entry.ch);
+                if (!selected) continue;
+                if (witnessedSix) {
+                    if (!scanCache.sixPassive.witnessed(entry.ch, entry.seenGen, now)) continue;
+                } else if (entry.seenGen != partial->generation) continue;
+            }
             int s = bssScore(bss[i]);
             if (best < 0 || s > bestScore) { best = i; bestScore = s; }
         }
@@ -2976,7 +3031,7 @@ int MtkWlan::coreGetBss(uint32_t index, mtk_bss_info *out, const MtkScanCache::P
     out->capability = b.cap;
     out->beacon_interval = b.bcnInt;
     out->ie_len = b.ieLen > MTK_BSS_IE_MAX ? MTK_BSS_IE_MAX : b.ieLen;
-    if (partial && b.rfBand != MTK_RF_6G && b.rnrIntact && b.rnrReturnBytes < out->ie_len)
+    if (partial && !partial->named.length && b.rfBand != MTK_RF_6G && b.rnrIntact && b.rnrReturnBytes < out->ie_len)
         out->ie_len = b.rnrReturnBytes;
     memcpy(out->ie, b.ie, out->ie_len);
     out->age_ms = ticks - b.lastSeen;
@@ -3312,6 +3367,25 @@ IOReturn MtkWlan::gatedUserCall(OSObject *owner, void *sel, void *in, void *out,
     }
     case kMtkUcTune: {
         const uint32_t *kv = static_cast<const uint32_t *>(in);
+        if (kv && kv[0] == MTK_TUNE_TX_AMSDU_GRANT_SUPPRESS) {
+            if (!kv[1]) {
+                self->txAmsduGrant.cancelHwAmsduSuppression();
+                self->setNum("MtkTxAmsduGrantSuppressActive", 0);
+                self->setNum("MtkTxAmsduGrantSuppressRequestedSec", 0);
+                return kIOReturnSuccess;
+            }
+            if (kv[1] > MtkTxAmsduGrant::maxSuppressSeconds) return kIOReturnBadArgument;
+            if (!self->txAmsduGrantSuppressEligible() ||
+                !self->txAmsduGrant.armHwAmsduSuppression(uint32_t(self->ioNowMs()), kv[1])) {
+                self->txAmsduGrant.cancelHwAmsduSuppression();
+                self->setNum("MtkTxAmsduGrantSuppressActive", 0);
+                self->setNum("MtkTxAmsduGrantSuppressRequestedSec", kv[1]);
+                return kIOReturnNotReady;
+            }
+            self->setNum("MtkTxAmsduGrantSuppressActive", 1);
+            self->setNum("MtkTxAmsduGrantSuppressRequestedSec", kv[1]);
+            return kIOReturnSuccess;
+        }
         if (kv && kv[0] == MTK_TUNE_CSI_CAPTURE)
             return kv[1] ? kIOReturnBadArgument : self->startCsiCapture();
         if (kv && kv[0] == MTK_TUNE_IPI_PROBE)

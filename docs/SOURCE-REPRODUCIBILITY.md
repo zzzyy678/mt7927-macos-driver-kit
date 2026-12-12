@@ -1,15 +1,15 @@
 # Source Reproducibility
 
-## Verified Wi-Fi source pair
+## December Wi-Fi reference and shared builds
 
-The primary Wi-Fi source pair reproduces the following executable identities:
+| Component | Build | UUID | SHA-256 |
+|---|---|---|---|
+| `MtkWlan` | Original field reference | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `508949160ce260e61fd8149589d3df456a08fc15116a031b2edf12833a5f085a` |
+| `MtkWlanNative` | Original field reference | `D0128619-0C6C-3396-BCA7-A28A950C597F` | `3c8cf3ab3fb539dada5c545b4d03fb1d2fa700b49ca29591cb194fcd0a86f3cf` |
+| `MtkWlan` | Shared source | `E345C692-069F-333A-94F7-4538CECA6268` | `988244f5cb8e54c0b92e2fa3d2011d3456080a118fdf161b08f05f3a38668249` |
+| `MtkWlanNative` | Shared source | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` | `0c6ff9eec5c243d8f7394bff55b12657fd7e15b0b47099d906634b4ae0218176` |
 
-| Component | UUID | SHA-256 |
-|---|---|---|
-| `MtkWlan` | `5DE6B768-085A-3824-A021-B5877CF1F6E5` | `1f33607c8b65eace224ec310e95e9c5363dcbca21a359f6077895e58ffc99205` |
-| `MtkWlanNative` | `9000C2AB-BCE1-363B-8A7A-F8A14363C2A1` | `d43b14fe32ad2710d96ad5918148c29715fb4b788732b546154268fd236a58c3` |
-
-Both executable files were rebuilt in independent directories and matched the saved development bundles byte for byte.
+The original field executables were reproduced byte for byte before preparing this branch. This branch disables a lab gateway classifier and removes a lab-specific scan-result diagnostic. The shared executable identities are from Xcode 27.2 (27B52), macOS SDK 27.2 and Apple clang `clang-2100.4.1.1`. Hardware results refer to the original field pair unless an experiment is named.
 
 ## Build procedure
 
@@ -48,6 +48,6 @@ The large firmware images are stored as ordered chunks under `vendor-blobs`. The
 ./tools/verify-source.sh
 ```
 
-The validation covers the full source manifest, Python tooling, the Native receive-budget replay, and both Bluetooth offline regressions.
+The validation covers the source manifest, Python tooling, Native receive-budget replay, Wi-Fi scan and grant regressions, and the Bluetooth offline regressions.
 
 Hardware load and networking behavior cannot be represented by a source hash. Results depend on the macOS build, firmware, ACPI/USB mapping, PCI topology, access point, and OpenCore configuration.

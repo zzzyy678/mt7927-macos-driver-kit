@@ -78,6 +78,9 @@ public:
     const mtk_partial_scan_ops *restrictedScanOps() const { return restrictedScan; }
     const mtk_partial_scan_ops *passiveScanOps() const { return passiveScan; }
     const mtk_partial_scan_ops *partialScanOps() const { return partialScan; }
+    mtk_queued_active_scan_fn queuedActiveScanOps() const { return queuedActiveScan; }
+    mtk_six_home_scan_fn sixHomeScanOps() const { return sixHomeScan; }
+    const mtk_named_scan_ops *namedScanOps() const { return namedScan; }
     mtk_repeat_scan_fn repeatScanOps() const { return repeatScan; }
     mtk_core_home_noise_fn homeNoiseOps() const { return homeNoise; }
     bool supportsOwe() const { return oweSupported; }
@@ -112,6 +115,9 @@ private:
     void *core = nullptr;
     const mtk_sae_menu_ops *menuSae = nullptr;
     const mtk_partial_scan_ops *partialScan = nullptr, *passiveScan = nullptr, *restrictedScan = nullptr;
+    mtk_queued_active_scan_fn queuedActiveScan = nullptr;
+    mtk_six_home_scan_fn sixHomeScan = nullptr;
+    const mtk_named_scan_ops *namedScan = nullptr;
     mtk_rnr_source_fn rnrSource = nullptr;
     mtk_repeat_scan_fn repeatScan = nullptr;
     mtk_core_home_noise_fn homeNoise = nullptr;

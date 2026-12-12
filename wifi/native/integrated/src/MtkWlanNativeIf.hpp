@@ -124,12 +124,16 @@ private:
     bool scanRnr = false;
     unsigned scanRnrMisses = 0;
     static IOReturn gatedPartialPoll(OSObject *, void *, void *, void *, void *);
+    static IOReturn gatedAbandonNamedScan(OSObject *, void *, void *, void *, void *);
     bool servicePartialScan();
     bool scanActive = false, scanDeliverNow = false;
     MtkNativeScanShape lastScanShape;
+    MtkNativeScanShape activeScanShape; // Protected by lock with scanSerial.
     uint64_t scanSerial = 0, scanReceipt = 0;
     mtk_scan_channel_set scanFilter{};
     bool scanFiltered = false, scanSubmitting = false;
+    bool scanDirectedCached = false;
+    mtk_bss_info scanDirectedBss{};
     unsigned scanSubsets = 0, scanSubsetHits = 0;
     unsigned scanShapeCalls = 0, scanWildcards = 0, scanRepeats = 0;
     uint32_t scanPolls = 0, scansRequested = 0, scansDelivered = 0, scansCoalesced = 0, scanResultsPosted = 0, scanTraced = 0;
@@ -144,6 +148,8 @@ private:
                             const mtk_scan_channel_set *filter, uint32_t status);
     IOReturn postEvent(uint32_t code, void *data, unsigned long length);
     static IOReturn gatedScan(OSObject *owner, void *rc, void *, void *, void *);
+    bool freshDirectedBss(const uint8_t *request, const MtkNativeScanShape &shape, mtk_bss_info &best);
+    bool advertisedScanNames(const uint8_t *request, unsigned count);
     static IOReturn gatedDeliverSubset(OSObject *owner, void *arg, void *, void *, void *);
     static IOReturn gatedSnapBss(OSObject *owner, void *count, void *, void *, void *);
     // stage D: the Family drives the association (setWCL_ASSOCIATE -> core join; the result and the link reach it as the
@@ -166,22 +172,22 @@ private:
     int32_t lqReported = -3;               // last ifnet link quality given to setLQM; -3 = never
     void reportLinkQuality(int32_t lq);
     uint32_t assocTraced = 0, linkStatusTraced = 0, linkStateTraced = 0, bssInfoTraced = 0, extBssTraced = 0, miscTraced = 0;
-    struct mtk_status *statusBuf = nullptr;  // filled under the core gate by gatedStatus
-    struct mtk_bss_info *curBss = nullptr;   // the associated BSS, looked up in the cache by gatedFindBss
     static const uint32_t kJoinTimeoutPolls = 3000;   // 30 s at the 10 ms poll
     void serviceJoin();
     void recordAcceptedJoin(const mtk_join_params &p);
     bool wantedPeer(const uint8_t bssid[6]) const;    // lock held
     void finishJoin(bool ok, const uint8_t bssid[6]);
     void postLinkStatus(const uint8_t bssid[6], bool up, uint32_t reason);
-    bool currentBss(uint8_t bssid[6], int32_t *noiseDbm = nullptr);  // BSS snapshot, optionally with home-channel noise
+    bool currentBss(mtk_bss_info &bss, int32_t *noiseDbm = nullptr, uint64_t *phy = nullptr);
     bool joinedSsidForBss(const uint8_t bssid[6], uint8_t ssid[32], uint8_t &ssidLen); // successful link only
     int joinMenuPassword(mtk_join_params &p, const uint8_t *password, unsigned length);
     static IOReturn gatedMenuSae(OSObject *owner, void *request, void *pt, void *rc, void *);
     static IOReturn gatedJoin(OSObject *owner, void *params, void *rc, void *, void *);
     static IOReturn gatedDisconnect(OSObject *owner, void *, void *, void *, void *);
     static IOReturn gatedStatus(OSObject *owner, void *, void *, void *, void *);
-    static IOReturn gatedFindBss(OSObject *owner, void *bssid, void *found, void *, void *);
+    static IOReturn gatedFindBss(OSObject *owner, void *peer, void *bssOut, void *noiseOut, void *phyOut);
+    static IOReturn gatedBeaconInfo(OSObject *owner, void *out, void *, void *, void *);
+    static IOReturn gatedLqmBss(OSObject *owner, void *peer, void *bssOut, void *sampleOut, void *);
 public:
     IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *a1) override;   // IO80211InfraInterface slot 468
 private:

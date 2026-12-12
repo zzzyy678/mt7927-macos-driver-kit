@@ -13,6 +13,18 @@ struct MtkSixScan {
     bool capable = false, pending = false, active = false, done = false;
     uint32_t scans = 0, hits = 0, requestedDomain = 0;
     bool nativeFirst = false;
+    struct TwoHome {
+        bool active = false;
+        uint64_t link = 0, survey = 0;
+        uint32_t firmware = 0, attempt = 0, keyInstalls = 0;
+        uint8_t channel = 0, bssid[6]{}, nextPsc = 0;
+    } twoHome;
+    static bool shouldCancelTwoHome(bool active, bool sameOwner, bool scanHot, bool currentRequest) {
+        return active && (!sameOwner || scanHot || !currentRequest);
+    }
+    static bool completedTwoHome(bool sameOwner, int rc, unsigned planned, unsigned visited) {
+        return sameOwner && !rc && planned && visited == planned;
+    }
     // One Native request may extend its existing physical scan by one passive channel.
     struct Menu {
         uint64_t grant = 0, key = 0, cancelAt = 0;
@@ -23,6 +35,7 @@ struct MtkSixScan {
     bool menuHintValid = false;
     uint64_t nativeNext = 0;
     uint32_t nativeDomain = 0;
+    uint8_t nativePsc = 0;
     enum { MAX_PEERS = 16 };
     Peer peers[MAX_PEERS] = {};
     uint8_t peerCount = 0;
@@ -43,6 +56,26 @@ struct MtkSixScan {
 
     static bool primary(unsigned ch) { return ch && ch <= 233 && (ch & 3u) == 1; }
     static bool permits(uint64_t mask, unsigned ch) { return primary(ch) && (mask & (uint64_t(1) << (ch / 4))); }
+    static uint64_t firstGroup(uint64_t remaining) {
+        uint64_t group = 0;
+        for (unsigned n = 0; n < 3 && remaining; ++n) {
+            const uint64_t first = remaining & (~remaining + 1);
+            group |= first;
+            remaining &= ~first;
+        }
+        return group;
+    }
+    static unsigned groupChannels(uint64_t group, uint64_t allowed, uint8_t *channels = nullptr) {
+        if (!group || (group & ~allowed) || (group >> 59)) return 0;
+        unsigned count = 0;
+        for (unsigned i = 0; group; ++i, group >>= 1) {
+            if (!(group & 1)) continue;
+            if (count == 3) return 0;
+            if (channels) channels[count] = uint8_t(1 + 4 * i);
+            ++count;
+        }
+        return count;
+    }
     // wireless-regdb 412d41068c46, whole 20 MHz passband inside a published rule.
     // Every channel is further restricted to passive, indoor-only discovery.
     static uint64_t allowed(const char *cc) {
@@ -180,9 +213,37 @@ struct MtkSixScan {
         for (unsigned i=0; mask; ++i, mask >>= 1)
             if (mask & 1) hintedAt[i] = now;
     }
-    unsigned plan(uint64_t allowedMask, uint8_t target, uint64_t now) {
+    uint8_t freshestHint(uint64_t allowedMask, uint64_t now) const {
+        uint64_t newest = 0;
+        uint8_t channel = 0;
+        for (unsigned i = 0; i < 59; ++i) {
+            const uint64_t at = hintedAt[i];
+            if (!(allowedMask & (uint64_t(1) << i)) || !at || now < at || now - at > 60000) continue;
+            if (!channel || at > newest) { newest = at; channel = uint8_t(1 + 4 * i); }
+        }
+        return channel;
+    }
+    static uint64_t surveyMask(uint64_t allowedMask, uint8_t target, uint8_t &cursor) {
+        constexpr unsigned pscCount = 15, channelsPerSweep = 4;
+        uint64_t selected = permits(allowedMask, target) ? uint64_t(1) << (target / 4) : 0;
+        unsigned count = selected ? 1 : 0;
+        for (unsigned i = 0; i < pscCount && count < channelsPerSweep; ++i) {
+            const uint8_t channel = 5 + 16 * (cursor % pscCount);
+            cursor = (cursor + 1) % pscCount;
+            const uint64_t bit = uint64_t(1) << (channel / 4);
+            if (!(allowedMask & bit) || (selected & bit)) continue;
+            selected |= bit;
+            ++count;
+        }
+        return selected;
+    }
+    unsigned plan(uint64_t allowedMask, uint8_t target, uint64_t now, uint64_t survey = 0) {
         count = 0;
-        if (target) {
+        if (survey) {
+            if (survey & ~allowedMask) return 0;
+            for (unsigned i = 0; i < 59; ++i)
+                if (survey & (uint64_t(1) << i)) channels[count++] = uint8_t(1 + 4 * i);
+        } else if (target) {
             if (permits(allowedMask,target)) channels[count++] = target;
         } else {
             for (unsigned i=0; i<59; ++i) {

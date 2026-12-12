@@ -74,33 +74,10 @@ template <unsigned Slots> struct MtkGatewayEchoTx {
     }
     static constexpr uint8_t stale = 0x80;
 
-    static bool same6(const uint8_t *a, const uint8_t *b) {
-        for (unsigned i = 0; i < 6; ++i) if (a[i] != b[i]) return false;
-        return true;
-    }
-    static uint16_t be16(const uint8_t *p) { return uint16_t(unsigned(p[0]) << 8 | p[1]); }
-    static bool matches(const uint8_t *frame, unsigned length, unsigned header,
-                        const uint8_t *station, uint16_t &id, uint8_t &seq) {
-        // Protected ToDS data produced by txFrame, carrying the exact
-        // 56-byte ping payload length and run-specific pattern from ping -p.
-        if ((header != 24 && header != 26) || length != header + 8 + 84 ||
-            frame[0] != (header == 26 ? 0x88 : 0x08) || frame[1] != 0x41) return false;
-        const uint8_t bssid[] = {0x02,0x58,0x28,0xd7,0x63,0x61};
-        const uint8_t bridge[] = {0x00,0x58,0x28,0xd7,0x63,0x64};
-        const uint8_t snap[] = {0xaa,0xaa,3,0,0,0};
-        if (!same6(frame + 4, bssid) || !same6(frame + 10, station) || !same6(frame + 16, bridge) ||
-            !same6(frame + header, snap) || be16(frame + header + 6) != 0x0800) return false;
-        const uint8_t *ip = frame + header + 8;
-        if (ip[0] != 0x45 || be16(ip+2) != 84 || (be16(ip+6) & 0xbfff) || ip[9] != 1 ||
-            ip[12] != 192 || ip[13] != 168 || ip[14] != 50 || ip[15] < 2 ||
-            ip[15] == 154 || ip[15] == 255 || ip[16] != 192 || ip[17] != 168 ||
-            ip[18] != 50 || ip[19] != 1) return false;
-        const uint8_t *echo = ip + 20;
-        if (echo[0] != 8 || echo[1] != 0 || be16(echo+6) >= 5 ||
-            echo[32] != 0x57 || echo[33] != 0x61 || echo[34] != 0x2b || echo[35] != 0x09) return false;
-        id = be16(echo+4);
-        seq = uint8_t(be16(echo+6));
-        return true;
+    // The field collector matched one lab gateway and is disabled in shared builds.
+    static constexpr bool matches(const uint8_t *, unsigned, unsigned, const uint8_t *,
+                                  uint16_t &, uint8_t &) {
+        return false;
     }
     void submit(uint16_t id, unsigned seq, unsigned slot, uint64_t now, uint32_t fw, uint32_t association,
                 const Descriptor *descriptor = nullptr) {

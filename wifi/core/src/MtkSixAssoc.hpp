@@ -7,9 +7,19 @@
 
 // Association Comeback Time is a 32-bit count of 1024-microsecond TUs (IEEE 802.11).
 // Parse the full received IE sequence before the general management trace is clipped.
-struct MtkSixAssocComeback {
+struct MtkAssocComeback {
+    static constexpr uint16_t temporaryRejection = 30;
+    static constexpr uint64_t maxFiveWaitMs = 4000;
+    static constexpr uint64_t fiveResponseMs = 450;
     bool waiting = false;
-    uint64_t retryAt = 0;
+    uint64_t retryAt = 0, grantEpoch = 0, responseUntil = 0;
+    void holdFiveResponse(uint64_t now, uint64_t epoch, uint64_t deadline) {
+        grantEpoch = epoch;
+        responseUntil = deadline > now && deadline - now > fiveResponseMs ? now + fiveResponseMs : deadline;
+    }
+    bool awaitingFiveResponse(uint64_t now, uint64_t epoch) const {
+        return responseUntil && now < responseUntil && grantEpoch == epoch;
+    }
     static bool read(const uint8_t *ies, unsigned len, uint64_t now, uint64_t &at) {
         bool found = false;
         uint32_t tu = 0;
@@ -41,7 +51,8 @@ struct MtkSixAssocComeback {
 static inline size_t mtkSixAssocBody(uint8_t *out, size_t capacity, const uint8_t *ssid, uint8_t ssidLen,
                                      const uint8_t *security, size_t securityLen, bool he160,
                                      bool safe20, bool ruMap, bool noOmi, bool suBfee160 = false,
-                                     bool offerEht = false, const uint8_t *oweDh = nullptr) {
+                                     bool offerEht = false, const uint8_t *oweDh = nullptr,
+                                     const MtkEhtPeer *peer = nullptr) {
     if (!out || !ssid || !ssidLen || ssidLen > 32 || !security || securityLen < 5 || security[0] != 48) return 0;
     const size_t rsne = 2u + security[1];
     if (oweDh) {
@@ -74,6 +85,20 @@ static inline size_t mtkSixAssocBody(uint8_t *out, size_t capacity, const uint8_
         if (safe20) return 0;
         ehtLen = mtkEhtWriteStaCap80(eht, sizeof(eht));
         if (he160) {
+            if (suBfee160 && peer && mtkEhtSuBeamformer160(*peer)) {
+                uint8_t *phy = eht + 5; // element header, extension ID, two MAC octets
+                phy[0] |= 0x40 | 0x80; // SU beamformee and low bit of 80 MHz SS
+                phy[1] |= 0x01 | 0x0c; // 4 feedback STS at <=80 and 160 MHz
+                // MT6639 EHT PHY bit 29 enables trigger-based SU feedback.
+                // Its HE MAC caps request 16 us trigger padding for the response.
+                constexpr uint8_t triggeredSu = 1u << 5;
+                constexpr uint8_t pad16Us = 2u << 2;
+                phy[3] |= 0x02 | 0x08 | triggeredSu;
+                he[3 + 1] |= pad16Us; // HE MAC capabilities octet 1
+                // Max Nc is encoded as columns minus one. The two-chain
+                // EHT160 station can return two columns, as in mt7925.
+                phy[4] |= 0x10;
+            }
             memcpy(eht + ehtLen, eht + 14, 3);
             eht[1] += 3;
             ehtLen += 3;

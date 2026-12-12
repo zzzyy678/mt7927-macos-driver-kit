@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "MtkPartialScan.h"
 #include "MtkLegacyScanPlan.hpp"
+#include "MtkNamedScanPlan.hpp"
 
 struct MtkScanScope {
     uint64_t link;
@@ -16,19 +17,63 @@ struct MtkScanScope {
     }
 };
 
+struct MtkSixPassiveCoverage {
+    static constexpr uint64_t freshMs = 30000;
+    struct Visit {
+        uint64_t atMs;
+        uint32_t generation;
+    };
+    MtkScanScope scope{};
+    Visit visits[59]{};
+
+    void remember(const MtkScanScope &current, uint64_t mask, uint64_t atMs, uint32_t generation) {
+        if (!(scope == current)) {
+            *this = {};
+            scope = current;
+        }
+        for (unsigned i = 0; i < 59; ++i)
+            if (mask & (uint64_t(1) << i)) visits[i] = {atMs, generation};
+    }
+
+    uint64_t freshChannels(const MtkScanScope &current, uint64_t mask, uint64_t now) const {
+        if (!(scope == current) || (mask >> 59)) return 0;
+        uint64_t covered = 0;
+        for (unsigned i = 0; mask; ++i, mask >>= 1)
+            if ((mask & 1u) && fresh(visits[i], now)) covered |= uint64_t(1) << i;
+        return covered;
+    }
+
+    bool witnessed(unsigned primary, uint32_t generation, uint64_t now) const {
+        if (!primary || primary > 233 || (primary & 3u) != 1u) return false;
+        const auto &visit = visits[primary / 4];
+        // The generation wraps. A later real BSS refresh still satisfies the
+        // channel's minimum generation.
+        return fresh(visit, now) && generation - visit.generation < (uint32_t(1) << 31);
+    }
+
+private:
+    static bool fresh(const Visit &visit, uint64_t now) {
+        return visit.atMs && now >= visit.atMs && now - visit.atMs < freshMs;
+    }
+};
+
 struct MtkScanCache {
     static constexpr uint64_t freshMs = 30000, sixPowerFreshMs = 120000, busyMs = 2500;
     static constexpr uint8_t scanDoneState = 7;
     uint32_t domain = 0, previousPackets = 0;
     uint64_t sampledAt = 0, busyAt = 0, completeAt = 0;
+    uint32_t loadDeferrals = 0;
+    uint64_t loadDeferredAt = 0;
+    bool loadDeferred = false;
     MtkScanScope running{}, complete{};
     mtk_scan_channel_set submitted{};
     uint8_t seq = 0, channels = 0, visited = 0;
     uint8_t lastChannels = 0, lastVisited = 0, lastState = 0xff;
-    bool looking = false, verified = false, lastVerified = false, sawBasic = false;
+    bool looking = false, verified = false, lastVerified = false, sawBasic = false, rxRecovery = false;
     unsigned waiting = 0, attached = 0, cached = 0;
     uint64_t cacheDue = 0;
     uint32_t reused = 0, joined = 0, forced = 0, native = 0, completions = 0;
+    MtkSixPassiveCoverage sixPassive{};
 
     // Sample a directly addressed, protected peer IP frame on the 2.4 GHz home
     // channel at most once per traffic sampling interval, after a complete sweep.
@@ -36,15 +81,44 @@ struct MtkScanCache {
     uint64_t twoHomeAt = 0;
 
     struct Partial {
+        static constexpr uint64_t cancelMs = 1200, timeoutMs = 2500, settleMs = 80;
         mtk_scan_channel_set set{};
         MtkScanScope scope{};
         uint64_t ticket = 0;
+        uint64_t retainedGrant = 0, returnAt = 0;
+        uint64_t sixGroup = 0, sixSegment = 0, namedSixVisited = 0;
+        uint64_t queuedBehindScanAt = 0;
+        uint64_t returnGrantUntil = 0;
+        MtkNamedScanPlan named{};
+        uint64_t namedUntil = 0;
         uint32_t generation = 0;
-        bool queued = false, active = false;
+        bool queued = false, active = false, requireCoverage = false;
+        bool yieldedHome = false, scanCovered = false, cancelTried = false, recoveryProbe = false;
+        bool sixCacheHit = false, waitingForFiveKeyTx = false, idlePassive = false;
         MtkLegacyScanMode mode = MtkLegacyScanMode::Active;
         bool passive() const { return mode != MtkLegacyScanMode::Active; }
         int result = -1;
+        int queuedHomeResult(bool current, bool ready, uint64_t now) const {
+            const uint64_t limit = waitingForFiveKeyTx ? 1200 : 20000;
+            if (!current || !queuedBehindScanAt || now < queuedBehindScanAt ||
+                now - queuedBehindScanAt >= limit) return -1;
+            return ready ? 1 : 0;
+        }
+        bool completed(bool verified, unsigned visited, unsigned planned) const {
+            return verified && (!requireCoverage || (planned && visited == planned));
+        }
+        int homeResult(bool current, uint64_t now, uint64_t beacon) const {
+            if (!current || !returnAt || now < returnAt || now - returnAt >= 1000) return -1;
+            if (beacon <= returnAt || beacon > now) return 0;
+            return yieldedHome && !scanCovered ? -1 : 1;
+        }
     } partial;
+
+    uint64_t missingNamedSixChannels(uint64_t now, bool reuseAllowed) const {
+        const uint64_t cached = reuseAllowed ? sixPassive.freshChannels(partial.scope, partial.sixGroup, now) : 0;
+        return partial.sixGroup & ~(partial.namedSixVisited | cached);
+    }
+
     uint32_t forceAssigned = 0, activeForce = 0;
     uint64_t physicalDoneMs = 0;
     // A forced full sweep may receive home data while the firmware results settle.
@@ -69,8 +143,26 @@ struct MtkScanCache {
         sampledAt = now;
     }
     bool hot(uint64_t now) const { return busyAt && now - busyAt < busyMs; }
+    // A full off-channel sweep interrupts a live data path even when the firmware
+    // reports that the home channel is retained. Keep the request queued while
+    // an associated link is carrying real traffic; the normal scan scheduler
+    // resumes it once the link has been quiet for busyMs.
+    bool deferConnectedSweep(uint64_t now, bool associated) const { return associated && hot(now); }
+    // Let recovery run while the ordinary scan is deferred by real traffic.
+    bool ordinaryQueueParked(uint64_t now) const {
+        return loadDeferred && hot(now) && !looking && !attached && !cached &&
+               !partial.queued && !partial.active && forced == forceAssigned;
+    }
     bool fresh(uint64_t now, const MtkScanScope &scope) const {
         return completeAt && now - completeAt < freshMs && complete == scope;
+    }
+    bool justCovered(uint64_t now, const MtkScanScope &scope) const {
+        return lastVerified && lastChannels && lastVisited == lastChannels &&
+               fresh(now, scope) && now - completeAt < 6000;
+    }
+    bool recentlyFinished(uint64_t now, const MtkScanScope &scope) const {
+        return !looking && lastVerified && physicalDoneMs && complete == scope &&
+               now >= physicalDoneMs && now - physicalDoneMs < 4000;
     }
     bool sixHomeInterval(uint64_t now, const MtkScanScope &scope) const {
         return waiting && forced == forceAssigned && !partial.queued && !partial.active &&

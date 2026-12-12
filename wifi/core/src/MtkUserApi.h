@@ -64,6 +64,7 @@ enum { MTK_TUNE_TX_INFLIGHT_BA = 1, MTK_TUNE_TX_INFLIGHT = 2,
        MTK_TUNE_FW_LOG_HEADER = 33, // admin: inspect 5275 Wi-Fi log headers at its validated GET_BASE only
        MTK_TUNE_FW_LOG_BASE = 32, // admin: one runtime FW_LOG_BUFFER_CTRL GET_BASE; value must be zero
        MTK_TUNE_SIX_SCAN = 29,      // admin: cc[0]<<16 | cc[1]<<8 | primary, 0 for PSC plus RNR
+       MTK_TUNE_TX_AMSDU_GRANT_SUPPRESS = 39, // admin: suppress only authorized 6 GHz EHT160 2SS TID0 TXD request; 1..60 seconds, 0 clears
        MTK_TUNE_TXD3_RTC = 28 };   // d346: TXD3[15:11] REM_TX_COUNT 30 (Windows default) instead of 15   // d231: UNI_RA fixed-rate command experiment   // d216: host-assigned data sequence numbers (0 = card assigns) // d164: live WTBL admission-counter clear (degradation experiment)  // d160: ARP proxy for this IPv4 (big-endian u32); 0 = off // d147: staRec(2) NEW flag (rebuild the FW rate ladder from the ASSOC RA mask) // d145: SPE slot as a rate *hint* (no FIXED_RATE, no BA_DISABLE) -- can the FW aggregate at the hinted rate? // d144: answer an unseen AP ADDBA request with a token-matched response + program RX BA // d138: program STA_REC_BA(TX) directly (the AP already accepted our ADDBA) // d133: 1 = host-side HE rate ladder over slot 26 (MCS 4..11, 2SS, 80 MHz), 0 = off
 
 // security / akm / cipher bits in mtk_scan_result

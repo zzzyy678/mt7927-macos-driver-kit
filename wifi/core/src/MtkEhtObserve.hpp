@@ -10,6 +10,7 @@ struct MtkEhtObserve {
     using Count = unsigned long long;
     Count rx80 = 0, tx80 = 0, tx80Ack = 0;
     Count rx160 = 0, tx160 = 0, tx160Ack = 0;
+    Count rx160TwoSampled = 0, rx160TwoBf = 0, rx160TwoMcs13 = 0;
     unsigned lastRx = 0; // mode, MCS, NSS, GI and PPDU width from the same peer data vector
 
     static Count read(const Count &value) {
@@ -30,8 +31,16 @@ struct MtkEhtObserve {
         if (eht(r.mode) && r.valid)
             __atomic_store_n(&lastRx, unsigned(r.mode) << 16 | unsigned(r.mcs) << 12 |
                 unsigned(r.nss) << 8 | unsigned(r.gi) << 4 | r.bw, __ATOMIC_RELAXED);
-        if (eht(r.mode) && r.valid && (r.bw == mtkrate::BW_80 || r.bw == mtkrate::BW_160))
-            __atomic_fetch_add(r.bw == mtkrate::BW_80 ? &rx80 : &rx160, 1ULL, __ATOMIC_RELAXED);
+        if (eht(r.mode) && r.valid && (r.bw == mtkrate::BW_80 || r.bw == mtkrate::BW_160)) {
+            const auto index = __atomic_fetch_add(r.bw == mtkrate::BW_80 ? &rx80 : &rx160, 1ULL, __ATOMIC_RELAXED);
+            // P-RXV word 0 bit 11 is the transmitter beamformed flag. Count
+            // one in 64 received 160 MHz records, including the unflagged ones.
+            if (r.bw == mtkrate::BW_160 && !(index & 63) && r.nss == 2) {
+                __atomic_fetch_add(&rx160TwoSampled, 1ULL, __ATOMIC_RELAXED);
+                if (word0 & (1u << 11)) __atomic_fetch_add(&rx160TwoBf, 1ULL, __ATOMIC_RELAXED);
+                if (r.mcs == 13) __atomic_fetch_add(&rx160TwoMcs13, 1ULL, __ATOMIC_RELAXED);
+            }
+        }
     }
 
     void peerTx(uint32_t word0, uint32_t word2, uint32_t word3, unsigned peerWcid) {

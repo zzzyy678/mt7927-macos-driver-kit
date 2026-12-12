@@ -4,7 +4,7 @@
 [![License: ISC with component exceptions](https://img.shields.io/badge/license-ISC%20with%20exceptions-blue.svg)](NOTICE.md)
 [![Wi-Fi 7 EHT verified](https://img.shields.io/badge/Wi--Fi%207-EHT%20verified-brightgreen.svg)](docs/CAPABILITIES.md)
 
-Reproducible macOS kernel driver components for MediaTek MT7927 Wi-Fi 7 and MT6639 Bluetooth devices. The verified Wi-Fi configuration includes cold-boot EHT association with macOS reporting the active link as `802.11be`.
+Reproducible macOS kernel driver components for MediaTek MT7927 Wi-Fi 7 and MT6639 Bluetooth devices. macOS has reported an active EHT link as `802.11be` in prior hardware tests. See the [December field report](docs/FIELD-BASELINE-2026-12.md) for the test conditions and validation still pending on this branch.
 
 This is an independent community project. It is not affiliated with or supported by Apple or MediaTek. Kernel extensions can prevent a system from booting, so review the source, maintain an offline recovery path, and test on non-critical hardware.
 
@@ -12,38 +12,35 @@ This is an independent community project. It is not affiliated with or supported
 
 | Component | Purpose | Current source version |
 |---|---|---|
-| `wifi/core` | MT7927 PCIe Wi-Fi core driver | `0.13.349` |
+| `wifi/core` | MT7927 PCIe Wi-Fi core driver | `0.13.350` |
 | `wifi/native` | `IO80211`/Skywalk native front end | `0.4.16d45` |
 | `bluetooth/mtbt-0.2.5-source` | MT7925/MT6639 Bluetooth firmware loader | `0.2.5` |
 | `bluetooth/mtbt-rx-candidate-source` | Latest Bluetooth receive-path experiment | `0.2.5` |
 | `bluetooth/mt6639-hci-order` | Offline HCI command-order adapter and tests | development |
 
-The Wi-Fi pair has been validated on a macOS Tahoe x86_64 development system, including cold-boot EHT association with macOS reporting the link as 802.11be. The Bluetooth receiver candidate has passed its offline regression suite; its runtime USB transport integration remains experimental.
+Wi-Fi field testing used a macOS Tahoe x86_64 development system. Bluetooth firmware loading and controller enumeration were observed in the field. The receiver candidate passed its offline regression suite, and its runtime USB transport integration remains experimental.
 
-## Verified wireless capabilities
+## Wireless capabilities observed in the field
 
 | Capability | Verified result |
 |---|---|
 | Wi-Fi generation | EHT/802.11be |
 | System reporting | macOS reports the active link as `802.11be` |
-| Association | Successful automatic association after a cold boot |
+| Association | Previous cold-boot EHT association and current 5 GHz auto-join after reboot; intermittent retries recorded |
 | Channel width | 20, 40, 80, and 160 MHz paths implemented, with 80 MHz and 160 MHz hardware evidence |
 | Spatial streams | 2x2 MIMO |
 | Security | WPA2-PSK, WPA3-SAE with PMF, and WPA2/WPA3 transition mode |
 | Wi-Fi bands | 2.4, 5, and 6 GHz verified. Sub-6 GHz SAE and transition mode are release-qualified on the documented target |
-| Data path | Bidirectional TCP data transfer and reconnect handling |
+| Data path | A 6 GHz EHT160 warm run reached 605.4 Mbps up and 633.9 Mbps down. An earlier run reached 572.7 and 429.7 Mbps |
 | Bluetooth | MT6639/MT7925 firmware loading and handoff to the macOS Bluetooth stack |
 
 EHT support does not imply every Wi-Fi 7 optional feature. The verified EHT path is limited to the profiles and widths supported by this driver.
 
-## Verified Wi-Fi identities
+## December field baseline
 
-| Artifact | UUID | SHA-256 |
-|---|---|---|
-| `MtkWlan.kext` | `91662D01-FA3D-3841-812F-59D13BF5A4FE` | `f424e96359662ab38b4a2d433907a06ee5d78e4fbf372a57217c3a87cfdbcf92` |
-| `MtkWlanNative.kext` | `CD9324EF-CB4E-3587-AB3E-3040EBD97C90` | `b4b6d70a546b86259703f8cd4384daea0c7b30f2f17520674ce40249dc286b79` |
+This branch carries Core and Native derived from the December field baseline. The shared source removes two site-specific diagnostics and builds different executable hashes. The [build identities](docs/SOURCE-REPRODUCIBILITY.md) distinguish the locally rebuilt source from the original field binaries. The shared build is pending hardware qualification.
 
-Both Wi-Fi executables reproduce byte for byte from the committed sources when built with the documented Apple toolchain. The firmware needed by the source trees is committed as ordered chunks under `vendor-blobs`; `tools/build-all.sh` restores and verifies it automatically.
+The [field report](docs/FIELD-BASELINE-2026-12.md) records 2.4 GHz HE20/WPA2, 5 GHz EHT80 with SAE/PMF on a transition-mode AP, the historical 6 GHz EHT160 run, and the remaining receive-stall work.
 
 ## Quick start
 
@@ -57,7 +54,7 @@ Requirements:
 Clone, validate, and build:
 
 ```sh
-git clone https://github.com/zzzyy678/mt7927-macos-driver-kit.git
+git clone --branch field/2026-12-12-baseline https://github.com/zzzyy678/mt7927-macos-driver-kit.git
 cd mt7927-macos-driver-kit
 ./tools/verify-source.sh
 ./tools/build-all.sh
@@ -87,7 +84,7 @@ The hosted CI workflow validates the source and offline test suites. Hardware bu
 
 The project distinguishes hardware-verified functions, incomplete extensions, and unsupported optional features.
 
-- Verified: MT7927 infrastructure networking, scanning, EHT association, reconnect, WPA2-PSK, WPA3-SAE with PMF on all three bands, sub-6 GHz WPA2/WPA3 transition mode, and system `802.11be` reporting.
+- Hardware evidence from prior builds covers MT7927 infrastructure networking, scanning, WPA2-PSK, WPA3-SAE/PMF, sub-6 GHz transition mode and active `802.11be` reporting. The December field report identifies the builds and profiles tested this round.
 - Implemented but not fully qualified: OWE.
 - Experimental: AWDL/AirDrop interface and discovery plumbing. AWDL radio packet TX/RX is not implemented.
 - Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and optional diagnostics or offload APIs.

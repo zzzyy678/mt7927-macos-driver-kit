@@ -4,6 +4,9 @@ All notable repository-level changes are recorded here. Component versions are l
 
 ## Unreleased
 
+- Synchronized the December Wi-Fi field baseline, including bounded partial scans and firmware scan receipts, same-channel grant renewal, stricter broadcast-name evidence, and preservation of EHT during a 5 GHz SAE association comeback.
+- Added the December field evidence, build provenance, and remaining receive-stall and 6 GHz verification work. Removed lab-specific Wi-Fi diagnostic identifiers from the shared sources.
+
 - Fixed online scan completion parsing so a sequence-matched `SCAN_DONE_BASIC` event is accepted by its firmware state, rather than requiring the diagnostic complete-channel count to equal the submitted channel count.
 - Retained scanned BSS entries for five minutes so 5 GHz results found during the boot sweep remain available while an RF3 station owns the shared band-1 radio.
 - Matched the Native scan-result delivery window to the five-minute core cache and coalesced repeated wildcard scan requests that would otherwise cancel each other during network switching.

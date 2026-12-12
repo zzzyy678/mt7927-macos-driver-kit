@@ -53,12 +53,25 @@ clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   -Iwifi/core/src wifi/core/tests/sae_sub6_profile.cpp -o "$TEST_DIR/sae-sub6-profile"
 "$TEST_DIR/sae-sub6-profile"
-clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
+clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -DMTK_CORE_SCAN_RECEIPT \
   -Iwifi/core/src wifi/core/tests/scan_done_receipt.cpp -o "$TEST_DIR/scan-done-core"
 "$TEST_DIR/scan-done-core"
 clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
   -Iwifi/native/src wifi/core/tests/scan_done_receipt.cpp -o "$TEST_DIR/scan-done-native"
 "$TEST_DIR/scan-done-native"
+
+printf 'Running field-baseline Wi-Fi regressions\n'
+for name in associated_beacon link_tx_counts named_scan_plan rx_watchdog_rescan \
+    six_home_expiry_renew six_home_renew_geometry six_tx_amsdu_suppression; do
+  clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Iwifi/core/src "wifi/core/tests/$name.cpp" -o "$TEST_DIR/$name"
+  "$TEST_DIR/$name"
+done
+for name in partial_rf2_group six_directed; do
+  clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Iwifi/native/integrated/src -Iwifi/native/src "wifi/native/tests/$name.cpp" -o "$TEST_DIR/$name"
+  "$TEST_DIR/$name"
+done
 
 printf 'Running Bluetooth offline tests\n'
 

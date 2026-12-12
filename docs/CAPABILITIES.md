@@ -2,6 +2,8 @@
 
 This document defines what the repository claims to implement and what it deliberately does not claim. Status applies to the source in the repository, not to every possible host, firmware, access point, or OpenCore configuration.
 
+The entries below summarize project capabilities across tested builds. The [December field report](FIELD-BASELINE-2026-12.md) lists the results tied to the December field binaries and the shared source still awaiting hardware validation.
+
 ## Status definitions
 
 | Status | Meaning |

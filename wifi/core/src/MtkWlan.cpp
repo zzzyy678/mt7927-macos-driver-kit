@@ -241,6 +241,11 @@ bool MtkWlan::start(IOService *provider) {
     setNum("MtkRxWatchMs", rxWatchMs);
     setNum("MtkRxWatchCap", rxWatchCap);
     setNum("MtkRxWatchReloadOn", rxWatchReload != 0 ? 1 : 0);
+    // Enabled in this field-test build. The existing watcher must still permit reloading.
+    uint32_t rxRescanArg = 1;
+    PE_parse_boot_argn("mtkrxrescan", &rxRescanArg, sizeof(rxRescanArg));
+    rxRescanOn = rxRescanArg != 0;
+    setNum("MtkRxRescanOn", rxRescanOn ? 1 : 0);
     // d46 (issue112): mtknoawakerx=1 stops advertising WAKE_RX_PCIE in MT_MCU2HOST_SW_INT_ENA. The firmware is told
     // not to park RX for that handshake, so a boot with the flag and a boot without it differ in that one bit.
     int noWakeRx = 0;

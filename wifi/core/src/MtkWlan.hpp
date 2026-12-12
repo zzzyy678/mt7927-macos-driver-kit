@@ -43,6 +43,7 @@
 #include "MtkSixRxPhases.hpp"
 #include "MtkHe.hpp"
 #include "MtkHeLadder.hpp"
+#include "MtkLinkTx.hpp"
 #include "MtkAttempt.hpp"
 #include "MtkCoreApi.h"
 #include "MtkSupp.h"
@@ -51,6 +52,7 @@
 #include "MtkRoc.hpp"
 #include "MtkIpHome.hpp"
 #include "MtkBeaconPm.hpp"
+#include "MtkAssociatedBeacon.hpp"
 #include "MtkHomeRenew.hpp"
 #include "MtkEarlyPark.hpp"
 #include "MtkLeaseRefresh.hpp"
@@ -76,6 +78,7 @@
 #include "MtkRxChain.hpp"
 #include "MtkRxAmsdu.hpp"
 #include "MtkScanCache.hpp"
+#include "MtkRxRescan.hpp"
 #include "MtkSixScan.hpp"
 #include "MtkMgmtRxCensus.hpp"
 #include "MtkBaEventTrace.hpp"
@@ -148,6 +151,7 @@ struct MtkBss {
     uint8_t sec, akm, pairwise, group, flags;  // MtkUserApi.h MTK_SEC_* / MTK_AKM_* / MTK_CIPHER_* / MTK_BSS_*
     uint8_t dtimPeriod;                        // most recent valid beacon TIM on this channel, zero until seen
     uint8_t probe;                             // the last frame heard was a probe response (else a beacon)
+    bool namedProbe;                          // a probe response addressed to this station in a named scan
     uint16_t cap, bcnInt, rsnCaps;
     uint32_t lastSeen;                         // ticks
     bool hasScanRnr;
@@ -234,7 +238,7 @@ private:
     // soft: a timeout is a recorded result, not a dead firmware (used by the optional MT7927 DBDC/band commands, so a
     // chip that rejects one of them keeps the 2.4 GHz path working instead of stopping every later command)
     int uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool query, uint8_t *ev, uint32_t evMax, uint32_t *evLen,
-               int timeoutMs = 3000, bool soft = false);
+               int timeoutMs = 3000, bool soft = false, bool wallDeadline = false);
     void pollRx();
     void mtkParseFrame(const uint8_t *p, uint32_t len);
     int hwInit(bool keepMac = false);
@@ -255,7 +259,16 @@ private:
     static uint8_t bandOfCh(uint8_t ch) { return ch > 14 ? 1 : 0; }
     uint8_t txBand() const { return (isMt7927 && dbdcOn && devBand == 1) ? 1 : 0; }   // TXD1.TGID
     bool connectedSixScan() const;
-    int scanStart();
+    bool smallScanOnSix(uint64_t now) const;
+    bool twoHomeForSixGroup() const;
+    bool idleForPassiveScan() const;
+    bool fiveHomeForPartialScan(bool allowRecentKeyTx = false) const;
+    bool retainFiveForPartialScan(uint64_t now) const;
+    int cancelFirmwareScan(uint8_t seq);
+    int yieldHomeForPartialScan();
+    void returnHomeAfterPartialScan(bool covered);
+    void failRecoveryScanReturn();
+    int scanStart(bool recovery = false);
     void scanService();
     void bssAge();
     void bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint8_t ssidLen, uint8_t ch, int8_t rssi, uint8_t dtimPeriod, uint8_t rfBand,
@@ -264,7 +277,12 @@ private:
         return MtkDispatchTrace::isData(dispatchTrace.current.source) ||
                (dispatchTrace.current.source == MtkDispatchTrace::MCU && (rxCtrl & (1u << 30)));
     }
-    void bssNoteFrame(const uint8_t *f, uint32_t flen, int8_t rssi, uint8_t encodedChannel);
+    void bssNoteFrame(const uint8_t *f, uint32_t flen, int8_t rssi, uint8_t encodedChannel, bool rxdBoundary = true);
+    bool canReadHomeBeacon() const {
+        return workLoop && workLoop->inGate() && !quiesced && joinState == 5 && ifEnabled &&
+               linkUp && portOpen && !disconnectPending && !switchPending && !deauthPending &&
+               !fwDead && !reloadInProgress;
+    }
     static void bssParseSec(MtkBss &b);
     static int8_t rxRssi(const uint8_t *p, uint32_t len, uint32_t rxd1);
     static bool rxPrxv(const uint8_t *p, uint32_t len, uint32_t rxd1, uint32_t *w0, uint32_t *w2);
@@ -287,6 +305,7 @@ private:
     void publishIoDiag();
 
     // MtkJoin.cpp: W5, and the W1 join machine + connection manager
+    bool fiveSaeAssocComeback() const;
     void noteMgmt(const uint8_t *p, uint32_t len);
     bool txMgmt(const uint8_t *frame, uint32_t len, uint8_t subtype, uint8_t qIdx = 0x10, uint8_t tid = 0);
     void sampleAuthQueues(bool received);
@@ -324,6 +343,15 @@ private:
     uint64_t scanPhysicalStartMs = 0;
     void restoreScanHome();
     MtkSixScan sixScan;
+    struct {
+        MtkScanScope scope{};
+        uint64_t grant = 0, cancelAt = 0, survey = 0;
+        uint64_t returnGrant = 0, returnUntil = 0;
+        uint32_t firmware = 0, attempt = 0, keyInstalls = 0;
+        int scanResult = 0, returnResult = 0;
+        uint8_t token = 0, returnToken = 0, nextPsc = 0;
+        bool released = false;
+    } sixScanRetainedHome;
     uint64_t sixScanHomeEpoch = 0;
     MtkScanScope sixScanHomeScope{};
     uint32_t sixScanHomeFw = 0, sixScanHomeAttempt = 0;
@@ -332,7 +360,15 @@ private:
     uint8_t menuRnrChannel(uint64_t now, uint64_t allowed, uint8_t peer[6]) const;
     bool menuScanTail();
     bool menuScanCurrent() const;
-    void completeMenuScan(bool sameHome);
+    bool retainedFiveScanTail();
+    bool retainedFiveScanAllowed(uint64_t now, bool needsNextToken = true) const;
+    bool retainedFiveScanCurrent(uint64_t now) const;
+    bool sameRetainedFiveLink() const;
+    bool sameTwoHomeSurvey() const;
+    bool twoHomeSurveyTail();
+    void completeRetainedFiveScan(bool sameHome);
+    bool serviceRetainedFiveReturn();
+    void completeSupplementalScan(bool sameHome);
     int writeDomain(uint64_t mask6, bool strict, const char *region = nullptr, bool *acknowledged = nullptr);
     bool serviceSixScan();
     void finishSixScan(int rc);
@@ -348,6 +384,8 @@ private:
     bool leaseRefreshCurrent() const;
     uint64_t leasePeerPackets() const;
     int yieldHomeForScan();
+    int abortJoinGrant(uint8_t token, int timeoutMs);
+    int releaseFiveScanGrant(int timeoutMs);
     void holdWorkChannel();
     MtkScanScope scanScope() const;
     void publishScanReceipt();
@@ -452,12 +490,19 @@ private:
     static const mtk_core_ops_v7 kOpsV7;
     static int opScanV7(void *core);
     static int opPartialSubmit(void *, const mtk_scan_channel_set *, uint64_t *);
+    static int opQueuedActiveSubmit(void *, const mtk_scan_channel_set *, uint64_t *);
+    static int opSixHomeScanSubmit(void *, uint64_t, uint64_t *);
     static int opPassiveSubmit(void *, const mtk_scan_channel_set *, uint64_t *);
     static int opRestrictedSubmit(void *, const mtk_scan_channel_set *, uint64_t *);
-    static int submitSelected(void *, const mtk_scan_channel_set *, uint64_t *, MtkLegacyScanMode);
+    static int opNamedScanSubmit(void *, const mtk_named_scan_request *, uint64_t *);
+    static void opNamedScanAbandon(void *, uint64_t);
+    static int submitSelected(void *, const mtk_scan_channel_set *, uint64_t *, MtkLegacyScanMode,
+                              bool queuedOnly = false, uint64_t sixGroup = 0,
+                              const mtk_named_scan_request *named = nullptr);
     static int opPartialResult(void *, uint64_t);
     static int opPartialBss(void *, uint64_t, uint32_t, mtk_bss_info *);
     void publishPhysicalReceipt();
+    void finishPartialScan(int result);
     static int opRepeatScanV7(void *core);
     static int opRnrSource(void *core, const mtk_scan_channel_set *set, uint64_t ticket);
     static int opFreshScanV7(void *core);
@@ -498,6 +543,7 @@ private:
     bool txSlotReady(bool force);
     uint32_t effectiveTxInflightCap() const;
     void setTxInflightCap(bool ba, uint32_t value);
+    bool txAmsduGrantSuppressEligible() const;
     void txRelease(uint16_t slot);
     void txSweep();
     int setFixRate(uint8_t type, uint8_t bw, uint8_t mcs, uint8_t nss);
@@ -535,11 +581,17 @@ private:
     void reportLink();
     void keepalive(bool status = false);
     void stallService();
+    MtkRxRescan::Owner rxRescanOwner() const;
+    const char *rxRescanLinkBlock() const;
+    const char *rxRescanOwnerBlock(uint64_t now) const;
+    bool startRxRescan(uint64_t now, const mtk_rxwatch *decision, bool missedBeacons = false);
     void serviceParkRestore();
     bool earlyParkDue();
     bool earlyParkStillOurs() const;
     bool parkReceiveResumed(bool firstGrant);
-    void serviceHeldHome();
+    bool servicePeerRxWatch(uint64_t now, bool eligible);
+    bool serviceHeldHome(MtkHomeRenew::Demand demand = MtkHomeRenew::Main);
+    bool serviceHomeGrantExpiry(uint64_t now);
     void publishStall();
     void awdlPmTestService();
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
@@ -666,7 +718,7 @@ private:
     uint8_t saeHwPeer[6]{};
     uint8_t saeHwTouched = 0;  // bits for the AP and BMC records, kept until firmware confirms removal
     MtkSaeRx saeRx;
-    MtkSixAssocComeback sixComeback{};
+    MtkAssocComeback assocComeback{};
     uint32_t saeEpoch = 0, saeAttempt = 0, saeUntil = 0, saeLastTx = 0;
     bool wantOwe=false, oweStarted=false, oweReplyValid=false, oweReplyHasId=false, oweKeysReady=false;
     mtk_owe oweExchange{};
@@ -944,6 +996,13 @@ private:
     // mtkrxwatch=0 (or a freeze time of 0) so a boot can always fall back to the old behaviour.
     mtk_rxwatch rxWatch = {};
     bool rxWatchOn = false;
+    bool rxRescanOn = false;
+    MtkRxRescan rxRescan;
+    MtkRxRescan::EchoWatch rxEchoWatch;
+    uint32_t rxEchoRequests = 0;
+    uint64_t rxHomeBeaconMs = 0, rxBeaconLossMs = 0, rxBeaconLossTiming = 0;
+    MtkAssociatedBeacon associatedBeacon;
+    const char *rxRescanBlock = nullptr;
     bool stallFreezeRx = false;                // debug (kMtkUcStallTest): ignore the Rx ring so the supervisor trips
     // d69 (issue112): the 5 GHz exclusion is now an A/B switch. mtkstall5g=1 lets the supervisor run on a 5 GHz link,
     // which is the only way to tell "the front end really does re-join on its own" from "the chip is wedged for the
@@ -1217,6 +1276,7 @@ private:
     bool heLadderOn = false, heLadderManual = false, heLadderPending = false;
     MtkHeRateControl heRate;
     MtkHeTxRefs<MTK_TX_RING_SLOTS> heTxRefs;
+    MtkLinkTx<MTK_TX_RING_SLOTS> linkTx;
     uint32_t heLadderTick = 0;
     uint32_t rxActionSeen = 0, rxBaQueued = 0;
     uint32_t rxGroupSeen = 0; uint8_t groupLast = 0;   // d149: group-frame RX visibility    // d137: BA-response RX visibility

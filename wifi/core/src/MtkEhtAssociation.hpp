@@ -83,6 +83,14 @@ static inline MtkEhtPeer mtkEhtParsePeer(const uint8_t *p, size_t n, bool six = 
     return peer;
 }
 
+// EHT PHY octets per IEEE 802.11be. STA support is checked by the caller
+// against the live NIC and HE160 beamformee capabilities. Four feedback STS
+// follow mt7925_init_eht_caps() for a two-chain station.
+static inline bool mtkEhtSuBeamformer160(const MtkEhtPeer &peer) {
+    const unsigned dimensions = 1 + ((peer.phy[2] >> 3) & 7);
+    return peer.capValid && peer.has160 && (peer.phy[0] & 0x20) && dimensions > 2;
+}
+
 // When the AP omits optional EHT geometry, the caller already validated the
 // primary and center using its HT, VHT and HE elements. Puncturing is unsupported.
 static inline bool mtkEhtOperation80(const MtkEhtPeer &peer, uint8_t center) {

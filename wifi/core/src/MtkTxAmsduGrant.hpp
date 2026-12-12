@@ -9,9 +9,71 @@ struct MtkTxAmsduGrant {
     bool armed = false, tid0 = false;
     uint32_t notices = 0;
     uint64_t queued = 0;
+    uint64_t lastStatusMs = 0;
+    uint32_t statusRequests = 0, statusSkipped = 0;
+    bool suppressHwAmsdu = false;
+    uint32_t suppressHwAmsduUntilMs = 0;
+    uint64_t suppressedHwAmsduFrames = 0;
 
-    void clear() { tid0 = false; }
-    void association(bool enabled) { armed = enabled; clear(); }
+    void cancelHwAmsduSuppression() {
+        suppressHwAmsdu = false;
+        suppressHwAmsduUntilMs = 0;
+    }
+    void clear() { tid0 = false; lastStatusMs = 0; cancelHwAmsduSuppression(); }
+    void association(bool enabled) {
+        armed = enabled;
+        clear();
+        statusRequests = statusSkipped = 0;
+    }
+
+    // A short, fail-closed A/B window for the grant-specific TXD3.HW_AMSDU request.
+    // The control plane validates the exact 6 GHz EHT160 2SS association before arming;
+    // the work loop expires it and the TX decision rechecks the negotiated mode.
+    static constexpr uint32_t maxSuppressSeconds = 60;
+    bool armHwAmsduSuppression(uint32_t nowMs, uint32_t seconds) {
+        if (!seconds) { cancelHwAmsduSuppression(); return true; }
+        if (seconds > maxSuppressSeconds || !armed || !tid0) {
+            cancelHwAmsduSuppression();
+            return false;
+        }
+        suppressHwAmsduUntilMs = nowMs + seconds * 1000u;
+        suppressHwAmsdu = true;
+        return true;
+    }
+    bool serviceHwAmsduSuppression(uint32_t nowMs, bool eligible) {
+        if (!suppressHwAmsdu) return false;
+        if (!eligible || (int32_t)(nowMs - suppressHwAmsduUntilMs) >= 0) {
+            cancelHwAmsduSuppression();
+            return true;
+        }
+        return false;
+    }
+    uint32_t suppressionRemainingMs(uint32_t nowMs) const {
+        if (!suppressHwAmsdu || (int32_t)(nowMs - suppressHwAmsduUntilMs) >= 0) return 0;
+        return suppressHwAmsduUntilMs - nowMs;
+    }
+    bool suppressGrantedTxDescriptor(bool eligible, uint32_t nowMs) const {
+        return suppressHwAmsdu && tid0 && eligible && suppressionRemainingMs(nowMs) != 0;
+    }
+    uint32_t grantedTxd3(uint32_t txd3, bool eligible, uint32_t nowMs) const {
+        if (suppressGrantedTxDescriptor(eligible, nowMs)) return txd3 & ~(1u << 5);
+        return txd3 | (1u << 5);
+    }
+    void noteSuppressedHwAmsduFrame() {
+        if (suppressHwAmsdu) ++suppressedHwAmsduFrames;
+    }
+
+    // A tracked status MPDU must leave aggregation. mt7925_tx_prepare_skb()
+    // requests periodic status once per quarter second, independent of load.
+    bool statusDue(uint64_t nowMs) {
+        if (lastStatusMs && nowMs - lastStatusMs < 250) {
+            ++statusSkipped;
+            return false;
+        }
+        lastStatusMs = nowMs;
+        ++statusRequests;
+        return true;
+    }
     static uint16_t le(const uint8_t *p) { return uint16_t(p[0] | uint16_t(p[1]) << 8); }
 
     void observe(const uint8_t *p, uint32_t len, uint32_t cap, uint16_t peer) {
@@ -32,7 +94,8 @@ struct MtkTxAmsduGrant {
             }
             off += size;
         }
-        tid0 = next;
+        if (!next) clear();
+        else tid0 = true;
         notices += seen;
     }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: ISC
 #include "MtkWclCurrentPhy.hpp"
-#include "MtkWclSsid.hpp"
+#include "MtkNativeScanShape.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -12,11 +12,21 @@ uint64_t association(unsigned phy) {
 } // namespace
 
 int main() {
-    const uint8_t emptySsid[32] = {};
-    const uint8_t namedSsid[1] = {1};
-    assert(mtkWclSsid::hidden(emptySsid, sizeof(emptySsid)));
-    assert(mtkWclSsid::hidden(nullptr, 0));
-    assert(mtkWclSsid::usable(namedSsid, sizeof(namedSsid)));
+    uint8_t scan[0x1550] = {};
+    scan[0] = scan[4] = scan[0x40] = 1;
+    const MtkNativeScanShape wildcard(scan);
+    assert(MtkNativeScanShape(scan).repeats(wildcard));
+    scan[0x54] = 3; // Explicit channels with an empty primary SSID.
+    assert(!MtkNativeScanShape(scan).repeats(wildcard));
+    scan[0x54] = 0;
+    scan[0x1318] = 1; // An alternate SSID list.
+    assert(!MtkNativeScanShape(scan).repeats(wildcard));
+    scan[0x1318] = 0;
+    scan[0x14] = 2; // A specific BSSID.
+    assert(!MtkNativeScanShape(scan).repeats(wildcard));
+    scan[0x14] = 0;
+    scan[0x44] = 8; // Same zero-length SSID with changed scan options.
+    assert(!MtkNativeScanShape(scan).repeats(wildcard));
 
     const uint8_t ies[] = {
         48, 2, 0, 0,                         // RSN marker

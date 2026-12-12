@@ -8,7 +8,7 @@
 #include "MtkWlanNative.hpp"
 #include "MtkNativeTrace.hpp"
 #include "MtkChanspec.h"
-#include "MtkScan149Evidence.hpp"
+#include "MtkBeaconInfo.h"
 #include "MtkCrypto.h"
 #include "MtkNativeOwe.hpp"
 #include "MtkNativeChannels.hpp"
@@ -423,7 +423,15 @@ IOReturn MtkWlanNativeIf::getBTCOEX_PROFILE_ACTIVE(apple80211_btcoex_profile_act
 }
 IOReturn MtkWlanNativeIf::getBEACON_INFO(apple80211_beacon_info_t *d) {
     nativeCall(ctl, 'S', 508);
-    return acceptedVersion(d);
+    if (!d) return kIOReturnBadArgument;
+    return coreLoop ? coreLoop->runAction(gatedBeaconInfo, this, d) : kIOReturnNotReady;
+}
+IOReturn MtkWlanNativeIf::gatedBeaconInfo(OSObject *owner, void *out, void *, void *, void *) {
+    auto *self = OSDynamicCast(MtkWlanNativeIf, owner);
+    if (!self || !self->ctl || !self->core) return kIOReturnNotReady;
+    IOService *provider = self->ctl->coreService();
+    return provider ? provider->callPlatformFunction(MTK_CORE_HOME_BEACON_INFO_V1, false,
+                                                      out, nullptr, nullptr, nullptr) : kIOReturnNotReady;
 }
 IOReturn MtkWlanNativeIf::getBTCOEX_2G_CHAIN_DISABLE(apple80211_btcoex_2g_chain_disable *d) {
     nativeCall(ctl, 'S', 502);
@@ -522,9 +530,11 @@ IOReturn MtkWlanNativeIf::postEvent(uint32_t code, void *data, unsigned long len
 }
 
 #include "MtkPartialRequest.hpp"
+#include "MtkNativeNamedScan.hpp"
 
 struct NativeScanCall {
     const uint8_t *request;
+    MtkNativeScanShape shape;
     int rc = -2;
     uint64_t serial = 0, receipt = 0;
     mtk_scan_channel_set filter{};
@@ -532,39 +542,148 @@ struct NativeScanCall {
     char info[288] = {}, partialInfo[272] = {};
     bool allowPartial = false, rnr = false;
     uint64_t ticket = 0;
+    unsigned namedBand = 0;
+    mtk_bss_info directedBss{};
 };
+
+bool MtkWlanNativeIf::freshDirectedBss(const uint8_t *request, const MtkNativeScanShape &shape, mtk_bss_info &best) {
+    if (!ctl || !ops || !core) return false;
+    const MtkNativeSixDirected six(request, shape);
+    const bool legacy = shape.legacyDirected;
+    const uint8_t *name = legacy ? request + 0x20 : six.ssid;
+    const uint8_t nameLength = legacy ? uint8_t(shape.ssid) : six.length;
+    if (!(legacy || six.channels) || !mtkWclSsid::usable(name, nameLength)) return false;
+    mtk_scan_channel_set legacyAllowed{};
+    uint64_t sixAllowed = 0;
+    if (legacy) {
+        uint8_t advertised[64];
+        uint32_t count = 0;
+        if (ops->get_channels(core, advertised, sizeof(advertised), &count) || !count || count > sizeof(advertised))
+            return false;
+        for (unsigned i = 0; i < count; ++i)
+            mtk_scan_add(&legacyAllowed, advertised[i] <= 14 ? 1 : 2, advertised[i]);
+    } else {
+        mtk_rf3_channels rf3{};
+        Rf3Read status;
+        if (!ctl->tryRf3Snapshot(rf3, status) || status != Rf3Read::Ok ||
+            !MtkNativeChannels::validRows(rf3)) return false;
+        for (unsigned i = 0; i < rf3.count; ++i) sixAllowed |= uint64_t(1) << (rf3.channels[i].primary / 4);
+        if (!(sixAllowed & six.channels)) return false;
+    }
+
+    // Bound this work on the core gate. Larger tables and an ambiguous name
+    // stay on the firmware scan path.
+    mtk_status radio{};
+    if (ops->v2.get_status(core, &radio) || radio.bss_count > 32) return false;
+    for (uint32_t i = 0; i < radio.bss_count; ++i) {
+        mtk_bss_info bss{};
+        if (ops->get_bss(core, i, &bss)) return false;
+        const bool requested = legacy ? mtk_scan_has(&shape.channelSet, bss.rf_band, bss.channel) :
+            bss.rf_band == 3 && six.contains(bss.channel) && six.matchesPeer(bss.bssid);
+        if (!requested || bss.ssid_len != nameLength || memcmp(bss.ssid, name, nameLength)) continue;
+        const bool permitted = legacy ? mtk_scan_has(&legacyAllowed, bss.rf_band, bss.channel) :
+            (sixAllowed & (uint64_t(1) << (bss.channel / 4))) != 0;
+        if (!permitted) return false;
+        if (best.channel || bss.probe_resp || bss.age_ms > 30000 || !(bss.flags & MTK_BSS_JOINABLE) ||
+            bss.ie_len > sizeof(bss.ie)) return false;
+        const bool broadcast = legacy ? mtkWclSsid::matchesBeaconName(name, nameLength, bss.ie, bss.ie_len) :
+            six.nameIsBroadcast(bss.ie, bss.ie_len);
+        if (!broadcast) return false;
+        best = bss;
+    }
+    return best.channel != 0;
+}
+
+bool MtkWlanNativeIf::advertisedScanNames(const uint8_t *request, unsigned count) {
+    uint32_t pending = 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (MtkNativeScanShape::word(request + 0x1320 + 56 * i)) pending |= 1u << i;
+    if (!pending) return true;
+    mtk_status status{};
+    if (ops->v2.get_status(core, &status) || status.bss_count > 32) return false;
+    for (uint32_t i = 0; i < status.bss_count && pending; ++i) {
+        mtk_bss_info bss{};
+        if (ops->get_bss(core, i, &bss)) return false;
+        if (bss.probe_resp || bss.age_ms > 30000 || bss.ie_len > sizeof(bss.ie) ||
+            !mtkWclSsid::matchesBeaconName(bss.ssid, bss.ssid_len, bss.ie, bss.ie_len)) continue;
+        for (unsigned j = 0; j < count; ++j) {
+            const uint32_t bit = 1u << j;
+            if (!(pending & bit)) continue;
+            const uint8_t *entry = request + 0x1320 + 56 * j;
+            if (bss.ssid_len == MtkNativeScanShape::word(entry) && !memcmp(bss.ssid, entry + 4, bss.ssid_len))
+                pending &= ~bit;
+        }
+    }
+    return !pending;
+}
 
 IOReturn MtkWlanNativeIf::gatedScan(OSObject *owner, void *arg, void *, void *, void *) {
     auto *self = OSDynamicCast(MtkWlanNativeIf, owner);
     auto &call = *static_cast<NativeScanCall *>(arg);
     if (!self || !self->ops || !self->core) return kIOReturnNotReady;
     if (!self->scanCurrent(call.serial)) return kIOReturnNotReady;
+    if (call.allowPartial && self->freshDirectedBss(call.request, call.shape, call.directedBss)) {
+        call.rc = 0;
+        self->lastScanShape = call.shape;
+        snprintf(call.info, sizeof(call.info), "id %u type %u channels %u ssidLen %u list %u bssid %u options %x broadcast cache",
+                 call.shape.id, call.shape.type, call.shape.channels, call.shape.ssid, call.shape.list,
+                 unsigned(call.shape.target), call.shape.options);
+        return kIOReturnSuccess;
+    }
+    call.directedBss.channel = 0;
     const auto repeatScan = self->ctl ? self->ctl->repeatScanOps() : nullptr;
     if (!repeatScan) {
         call.rc = self->ops->v2.scan(self->core);
         return kIOReturnSuccess;
     }
-    const MtkNativeScanShape shape(call.request);
+    const auto &shape = call.shape;
     const bool repeat = shape.repeats(self->lastScanShape);
     const auto subsetScan = self->ctl->subsetScanOps();
     const auto rnrSource = self->ctl->rnrSourceOps();
-    call.rnr = shape.rnrResults;
-    if (shape.subset && subsetScan && (!call.rnr || (rnrSource && rnrSource(self->core, &shape.channelSet, 0)))) {
+    const MtkPartialRequest group(call.request, shape);
+    // A short regulatory-passive follow-up can wait for an ordinary scan to
+    // complete. Let the core check the current radio and queue the exact rows.
+    const bool passiveWhileBusy = !call.allowPartial && group.shortPassiveFollowup(shape);
+    const bool legacySweep = shape.legacySweep && !group.invalid && (!shape.list || group.empty == 1);
+    const bool reuseLegacy = call.allowPartial && legacySweep;
+    call.rnr = shape.rnrResults || reuseLegacy;
+    if ((shape.subset || reuseLegacy) && subsetScan) {
         ++self->scanSubsets;
-        call.receipt = subsetScan->check(self->core, &shape.channelSet, 0);
-        call.filter = shape.channelSet;
-        call.filtered = call.receipt != 0;
+        const uint64_t offered = subsetScan->check(self->core, &shape.channelSet, 0);
+        if (offered && (!call.rnr || (rnrSource && rnrSource(self->core, &shape.channelSet, 0))) &&
+            (!reuseLegacy || self->advertisedScanNames(call.request, shape.list))) {
+            call.receipt = offered;
+            call.filter = shape.channelSet;
+            call.filtered = true;
+        }
     }
     // No core request or callback is outstanding for a provisional cache hit.
     // The next service tick either consumes the same receipt or starts a scan.
-    const MtkPartialRequest group(call.request, shape);
     const auto *partialOps = group.passive ? self->ctl->passiveScanOps() : self->ctl->partialScanOps();
     bool regulatoryPassive = false;
-    if (!call.receipt && call.allowPartial && group.eligible && partialOps && (!call.rnr || rnrSource)) {
+    mtk_named_scan_request named{};
+    const auto *namedOps = self->ctl->namedScanOps();
+    if (call.allowPartial && !call.receipt && namedOps && (!call.rnr || rnrSource)) {
+        call.namedBand = mtkNativeNamedScan(call.request, shape, named);
+        if (call.namedBand && namedOps->submit(self->core, &named, &call.ticket))
+            call.ticket = 0;
+        if (call.ticket && call.rnr) call.filter = named.legacy;
+    }
+    const auto sixHomeScan = self->ctl->sixHomeScanOps();
+    if (!call.ticket && sixHomeScan && group.sixGroup && sixHomeScan(self->core, group.sixGroup, &call.ticket))
+        call.ticket = 0;
+    if (!call.allowPartial && legacySweep && group.eligible && !group.passive && rnrSource) {
+        const auto queue = self->ctl->queuedActiveScanOps();
+        if (queue && !queue(self->core, &group.channels, &call.ticket) && call.ticket) {
+            call.rnr = true;
+            call.filter = group.channels;
+        }
+    }
+    if (!call.receipt && !call.ticket && (call.allowPartial || passiveWhileBusy) && group.eligible &&
+        partialOps && (!call.rnr || rnrSource)) {
         if (partialOps->submit(self->core, &group.channels, &call.ticket)) call.ticket = 0;
-        // WCL 0x108 permits including restricted channels and asks for RNR
-        // source BSS records. The core admits this alternative only if every
-        // listed channel forbids initiating radiation in the current domain.
+        // WCL requests RNR source BSS records. The core checks whether this
+        // exact channel group requires a passive scan.
         if (!call.ticket && !group.passive && call.rnr && group.empty) {
             const auto *restrictedOps = self->ctl->restrictedScanOps();
             if (restrictedOps && !restrictedOps->submit(self->core, &group.channels, &call.ticket))
@@ -575,8 +694,10 @@ IOReturn MtkWlanNativeIf::gatedScan(OSObject *owner, void *arg, void *, void *, 
     }
     if (call.receipt || call.ticket) call.rc = 0;
     else call.rc = repeat ? repeatScan(self->core) : self->ops->v2.scan(self->core);
-    snprintf(call.partialInfo, sizeof(call.partialInfo), "empty %u named %u invalid %u eligible %u partial %u noActive %u regulatoryPassive %u",
-             group.empty, group.named, group.invalid, unsigned(group.eligible), unsigned(call.ticket != 0), group.noActive, unsigned(regulatoryPassive));
+    snprintf(call.partialInfo, sizeof(call.partialInfo), "empty %u named %u invalid %u eligible %u partial %u noActive %u regulatoryPassive %u sixGroup %u namedBand %u passiveWhileBusy %u",
+             group.empty, group.named, group.invalid, unsigned(group.eligible), unsigned(call.ticket != 0),
+             group.noActive, unsigned(regulatoryPassive), unsigned(group.sixGroup != 0), call.namedBand,
+             unsigned(passiveWhileBusy));
     // Raw public channel specifications only; do not copy target addresses or names.
     unsigned used = (unsigned)strlen(call.partialInfo);
     for (unsigned i = 0; i < shape.channels && i < 3; ++i) {
@@ -611,25 +732,24 @@ IOReturn MtkWlanNativeIf::gatedSnapBss(OSObject *owner, void *count, void *, voi
 }
 
 // apple80211ScanRequest (the part AppleBCMWLANCore's handler reads, unchanged since 24H32): +0x1c u32 ssid_len, +0x20 ssid[32].
-// The core scans every channel of its domain with a wildcard probe; a requested SSID only filters what is reported. A scan the
-// core refuses (one already running, or the radio busy with a join) still answers from the cache.
+// Recognized channel-specific requests may get a scoped firmware ticket.
+// The original wildcard scan and cached replies handle remaining callers.
 IOReturn MtkWlanNativeIf::setWCL_SCAN_REQ(apple80211ScanRequest *d) {
     nativeCall(ctl, 'S', 603);
     if (!d) return kIOReturnBadArgument;
     if (!bound || !ops || !core || !coreLoop) return kIOReturnNotReady;
     uint32_t ssidLen = load<uint32_t>(d, 0x1c);
     if (ssidLen > 32) return kIOReturnBadArgument;
-    NativeScanCall call{reinterpret_cast<const uint8_t *>(d)};
+    const auto *request = reinterpret_cast<const uint8_t *>(d);
+    NativeScanCall call{request, MtkNativeScanShape(request)};
     IOLockLock(lock);
     if (scanSubmitting || partialTicket) {
         IOLockUnlock(lock);
         return kIOReturnBusy;
     }
-    // WCL can issue a second wildcard scan while the first one is still
-    // running, especially around network switches. Starting a new serial
-    // cancels the first result delivery and can leave the menu empty until a
-    // later request. Both requests describe the same full-domain sweep.
-    if (scanActive && !scanSsidLen && !ssidLen) {
+    // A repeated full-domain request can use this serial. WCL also submits
+    // zero-length SSIDs with channel rows, a BSSID, or alternate SSIDs.
+    if (scanActive && !scanDeliverNow && call.shape.repeats(activeScanShape)) {
         ++scansRequested;
         ++scansCoalesced;
         const uint64_t serial = scanSerial;
@@ -640,12 +760,14 @@ IOReturn MtkWlanNativeIf::setWCL_SCAN_REQ(apple80211ScanRequest *d) {
     }
     call.allowPartial = !scanActive;
     call.serial = ++scanSerial;
+    activeScanShape = call.shape;
     scanReceipt = 0;
     scanFiltered = false;
     scanSubmitting = true;
     scanSsidLen = (uint8_t)ssidLen;
     memcpy(scanSsid, (const uint8_t *)d + 0x20, ssidLen);
     scanDone = false;
+    scanDirectedCached = false;
     scanActive = true;
     scanDeliverNow = false;
     scanPolls = 0;
@@ -655,19 +777,34 @@ IOReturn MtkWlanNativeIf::setWCL_SCAN_REQ(apple80211ScanRequest *d) {
     if (coreLoop->runAction(gatedScan, this, &call) != kIOReturnSuccess) call.rc = -2;
     const int rc = call.rc;
     IOLockLock(lock);
-    if (scanSerial == call.serial) {
+    const bool current = scanSerial == call.serial;
+    if (current) {
         partialTicket = call.ticket;
         scanRnr = call.rnr;
         scanReceipt = call.receipt;
         scanFilter = call.filter;
         scanFiltered = call.filtered;
+        if (call.directedBss.channel) {
+            scanDirectedBss = call.directedBss;
+            scanDirectedCached = true;
+        }
         scanDeliverNow = rc != 0;
         scanSubmitting = false;
     }
     IOLockUnlock(lock);
+    if (!current && call.ticket && call.namedBand)
+        coreLoop->runAction(gatedAbandonNamedScan, this, &call.ticket);
     if (call.info[0]) setProperty("MtkNativeScanShape", call.info);
     if (call.partialInfo[0]) setProperty("MtkNativePartialShape", call.partialInfo);
     if (scanTraced++ < 6) nativeTrace(ctl, "scan:request rc=%d ssidLen=%u", rc, ssidLen);
+    return kIOReturnSuccess;
+}
+
+IOReturn MtkWlanNativeIf::gatedAbandonNamedScan(OSObject *owner, void *arg, void *, void *, void *) {
+    auto *self = OSDynamicCast(MtkWlanNativeIf, owner);
+    if (!self || !self->core || !self->ctl) return kIOReturnNotReady;
+    const auto *ops = self->ctl->namedScanOps();
+    if (ops) ops->abandon(self->core, *static_cast<uint64_t *>(arg));
     return kIOReturnSuccess;
 }
 
@@ -675,14 +812,17 @@ IOReturn MtkWlanNativeIf::setWCL_SCAN_ABORT(void *) {
     nativeCall(ctl, 'S', 598);
     IOLockLock(lock);
     bool was = scanActive;
+    uint64_t ticket = partialTicket;
     ++scanSerial;
     partialTicket = 0;
     scanReceipt = 0;
     scanSubmitting = false;
     scanFiltered = false;
+    scanDirectedCached = false;
     scanActive = false;
     scanDeliverNow = false;
     IOLockUnlock(lock);
+    if (coreLoop && ticket) coreLoop->runAction(gatedAbandonNamedScan, this, &ticket);
     if (was) {
         uint32_t status = 0;
         postEvent(kEventScanDone, &status, sizeof(status));
@@ -707,6 +847,14 @@ void MtkWlanNativeIf::serviceScan() {
     if (servicePartialScan()) return;
     IOLockLock(lock);
     const uint64_t serial = scanSerial;
+    if (scanActive && !scanSubmitting && scanDirectedCached && bssSnap) {
+        bssSnap[0] = scanDirectedBss;
+        scanDirectedCached = false;
+        IOLockUnlock(lock);
+        setProperty("MtkNativeScanDirectedCacheSerial", serial, 64);
+        deliverScanResults(serial, 1, nullptr, 0, nullptr, 0);
+        return;
+    }
     const bool offered = scanActive && !scanSubmitting && scanReceipt;
     bool deliver = scanActive && !scanSubmitting && !offered &&
                    (scanDeliverNow || scanDone || ++scanPolls >= kScanTimeoutPolls);
@@ -776,12 +924,14 @@ bool MtkWlanNativeIf::servicePartialScan() {
     const bool active = scanActive && !scanSubmitting && p.ticket;
     const bool due = active && (++scanPolls % 5 == 0);
     const bool expired = active && scanPolls >= kScanTimeoutPolls;
+    uint8_t want[32], wantLen = scanSsidLen;
+    memcpy(want, scanSsid, sizeof(want));
     IOLockUnlock(lock);
     if (!active || !due) return active;
     if (!coreLoop || coreLoop->runAction(gatedPartialPoll, this, &p) != kIOReturnSuccess) p.status = -1;
     if (p.restarted || (!p.status && !expired)) return true;
-    const uint8_t empty[1] = {};
-    deliverScanResults(serial, p.status == 1 ? p.count : 0, empty, 0, nullptr, p.status == 1 ? 0 : 1);
+    if (!p.status && expired && coreLoop) coreLoop->runAction(gatedAbandonNamedScan, this, &p.ticket);
+    deliverScanResults(serial, p.status == 1 ? p.count : 0, want, wantLen, nullptr, p.status == 1 ? 0 : 1);
     return true;
 }
 
@@ -827,8 +977,8 @@ IOReturn MtkWlanNativeIf::gatedDeliverSubset(OSObject *owner, void *arg, void *c
 
 void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint8_t *want, uint8_t wantLen,
                                          const mtk_scan_channel_set *filter, uint32_t status) {
-    uint32_t posted = 0, hiddenSkipped = 0;
-    bool observed149 = false;
+    uint32_t posted = 0;
+    uint32_t accepted[3] = {};
     for (uint32_t i = 0; i < n && beaconMsg; i++) {
         const mtk_bss_info &b = bssSnap[i];
         if (!scanCurrent(serial)) return;
@@ -837,33 +987,16 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
         uint8_t linkedSsid[32] = {};
         uint8_t linkedSsidLen = 0;
         const bool repaired = mtkWclSsid::hidden(b.ssid, b.ssid_len) &&
-            joinedSsidForBss(b.bssid, linkedSsid, linkedSsidLen);
-        // A beacon with no usable SSID must not become an anonymous "hidden
-        // network" row in the macOS menu. Only the currently authorized BSS can
-        // be named from the Family's joined-SSID state.
-        if (mtkWclSsid::hidden(b.ssid, b.ssid_len) && !repaired) {
-            ++hiddenSkipped;
-            continue;
-        }
+            joinedSsidForBss(b.bssid, linkedSsid, linkedSsidLen) &&
+            mtkWclSsid::verifiedBroadcastName(linkedSsid, linkedSsidLen, b.ie, b.ie_len, b.probe_resp);
         const uint8_t *publishedSsid = repaired ? linkedSsid : b.ssid;
         const uint8_t publishedSsidLen = repaired ? linkedSsidLen : b.ssid_len;
         if (wantLen && (publishedSsidLen != wantLen || memcmp(publishedSsid, want, wantLen))) continue;
         const uint64_t phy = ctl && ctl->associationPhy() ? ctl->associationPhy()(core, b.bssid) : 0;
         buildBeacon(beaconMsg, b, phy, 0, repaired ? linkedSsid : nullptr, repaired ? linkedSsidLen : 0);
-        const bool target = MtkScan149Evidence::target(b);
-        MtkScan149Evidence evidence;
-        if (target) evidence.inspect(beaconMsg, MTK_BSS_IE_MAX);
         const IOReturn sent = postEvent(kEventScanResult, beaconMsg, kBeaconHeader + load<uint32_t>(beaconMsg, 0));
-        if (target) {
-            char row[256];
-            snprintf(row, sizeof(row),
-                     "serial %llu age %u probe %u headerLen %u headerMatch %u ieBytes %u ieCount %u ieNameLen %u ieMatch %u whole %u flags %x post %x",
-                     (unsigned long long)serial, b.age_ms, b.probe_resp, evidence.headerLen, evidence.headerMatch,
-                     evidence.ieBytes, evidence.ieCount, evidence.ieNameLen, evidence.ieMatch, evidence.whole,
-                     evidence.flags, (unsigned)sent);
-            setProperty("MtkNativeScan149LastPost", row);
-            observed149 = true;
-        }
+        if (sent == kIOReturnSuccess && b.rf_band >= 1 && b.rf_band <= 3)
+            ++accepted[b.rf_band - 1];
         posted++;
     }
     IOLockLock(lock);
@@ -877,11 +1010,15 @@ void MtkWlanNativeIf::deliverScanResults(uint64_t serial, uint32_t n, const uint
     const IOReturn done = postEvent(kEventScanDone, &status, sizeof(status));
     scansDelivered++;
     scanResultsPosted += posted;
-    char s[256];
-    snprintf(s, sizeof(s), "requests %u delivered %u coalesced %u hiddenSkipped %u results %u (last %u of %u cached) subsetHits %u rnrMisses %u serial %llu target149 %u status %u done %x",
-             scansRequested, scansDelivered, scansCoalesced, hiddenSkipped, scanResultsPosted, posted, n, scanSubsetHits, scanRnrMisses,
-             (unsigned long long)serial, unsigned(observed149), status, (unsigned)done);
+    char s[224];
+    snprintf(s, sizeof(s), "requests %u delivered %u coalesced %u results %u (last %u of %u cached) subsetHits %u rnrMisses %u serial %llu status %u done %x",
+             scansRequested, scansDelivered, scansCoalesced, scanResultsPosted, posted, n, scanSubsetHits, scanRnrMisses,
+             (unsigned long long)serial, status, (unsigned)done);
     setProperty("MtkNativeScan", s);
+    char bands[96];
+    snprintf(bands, sizeof(bands), "serial %llu accepted 2g %u 5g %u 6g %u",
+             (unsigned long long)serial, accepted[0], accepted[1], accepted[2]);
+    setProperty("MtkNativeScanBands", bands);
     if (scanTraced++ < 12) nativeTrace(ctl, "scan:delivered %u of %u", posted, n);
 }
 
@@ -908,6 +1045,11 @@ const uint32_t kEventBeaconCounter = 0xaf;   // WCLNetManager::updateBeaconCount
 // +0x1c exceeds the one at +0x14 or the u32 at +0x24 is nonzero. +0 nonzero makes the s32 at +4 the RSSI; +0x54 nonzero
 // skips a callback whose contract is not read. Everything else is left zero (optional sections, each with its own flag).
 const uint32_t kEventLqmUpdate = 0x27, kLqmSize = 0x1dc;
+struct LqmObservation {
+    mtk_link_tx_counts tx{};
+    int32_t noiseDbm = 0;
+    bool hasTx = false;
+};
 }
 
 // Called on the core gate immediately after acceptance. A tick can finish
@@ -972,40 +1114,51 @@ IOReturn MtkWlanNativeIf::gatedDisconnect(OSObject *owner, void *, void *, void 
 IOReturn MtkWlanNativeIf::gatedStatus(OSObject *owner, void *out, void *, void *, void *) {
     auto *self = OSDynamicCast(MtkWlanNativeIf, owner);
     if (!self || !self->ops || !self->core) return kIOReturnNotReady;
-    auto *status = out ? static_cast<mtk_status *>(out) : self->statusBuf;
+    auto *status = static_cast<mtk_status *>(out);
     if (!status || self->ops->v2.get_status(self->core, status)) return kIOReturnNotReady;
     return kIOReturnSuccess;
 }
 
-IOReturn MtkWlanNativeIf::gatedFindBss(OSObject *owner, void *bssid, void *found, void *noiseOut, void *) {
+IOReturn MtkWlanNativeIf::gatedFindBss(OSObject *owner, void *peer, void *bssOut, void *noiseOut, void *phyOut) {
     MtkWlanNativeIf *self = OSDynamicCast(MtkWlanNativeIf, owner);
-    *(bool *)found = false;
+    if (!self || !self->ops || !self->core || !bssOut) return kIOReturnNotReady;
+    auto *bss = static_cast<mtk_bss_info *>(bssOut);
     auto *noiseDbm = static_cast<int32_t *>(noiseOut);
+    auto *phy = static_cast<uint64_t *>(phyOut);
     if (noiseDbm) *noiseDbm = 0;
-    if (!self || !self->ops || !self->core || !self->curBss) return kIOReturnSuccess;
-    for (uint32_t n = 0; n < 128 && self->ops->get_bss(self->core, n, self->curBss) == 0; n++) {
-        const auto &bss = *self->curBss;
-        if (memcmp(bss.bssid, bssid, 6)) continue;
-        *(bool *)found = true;
+    if (phy) *phy = 0;
+    // Snapshot the active peer and its scan entry under the same driver gate.
+    mtk_status status{};
+    if (!peer && (self->ops->v2.get_status(self->core, &status) ||
+                  status.state != MTK_ST_CONNECTED)) return kIOReturnNotReady;
+    const auto *bssid = peer ? static_cast<const uint8_t *>(peer) : status.bssid;
+    for (uint32_t n = 0; n < kBssSnap && self->ops->get_bss(self->core, n, bss) == 0; ++n) {
+        if (memcmp(bss->bssid, bssid, 6) || (!peer && bss->channel != status.channel)) continue;
         if (noiseDbm && self->ctl && self->ctl->homeNoiseOps()) {
             int32_t measured = 0;
-            if (self->ctl->homeNoiseOps()(self->core, bss.bssid, bss.channel, &measured) == 0 &&
+            if (self->ctl->homeNoiseOps()(self->core, bss->bssid, bss->channel, &measured) == 0 &&
                 measured > -127 && measured < 0)
                 *noiseDbm = measured;
         }
-        break;
+        if (phy && self->ctl && self->ctl->associationPhy())
+            *phy = self->ctl->associationPhy()(self->core, bss->bssid);
+        return kIOReturnSuccess;
     }
-    return kIOReturnSuccess;
+    return kIOReturnNotFound;
 }
 
-bool MtkWlanNativeIf::currentBss(uint8_t bssid[6], int32_t *noiseDbm) {
-    if (!coreLoop || !statusBuf || !curBss) return false;
-    if (coreLoop->runAction(gatedStatus, this) != kIOReturnSuccess) return false;
-    if (statusBuf->state != MTK_ST_CONNECTED) return false;
-    memcpy(bssid, statusBuf->bssid, 6);
-    bool found = false;
-    if (coreLoop->runAction(gatedFindBss, this, bssid, &found, noiseDbm) != kIOReturnSuccess) return false;
-    return found;
+IOReturn MtkWlanNativeIf::gatedLqmBss(OSObject *owner, void *peer, void *bssOut, void *sampleOut, void *) {
+    auto *self = OSDynamicCast(MtkWlanNativeIf, owner);
+    auto *sample = static_cast<LqmObservation *>(sampleOut);
+    if (!self || !sample || !peer) return kIOReturnBadArgument;
+    IOService *provider = self->ctl ? self->ctl->coreService() : nullptr;
+    if (provider) sample->hasTx = provider->callPlatformFunction(MTK_CORE_LINK_TX_COUNTS_V1, false, peer,
+                                                               &sample->tx, nullptr, nullptr) == kIOReturnSuccess;
+    return gatedFindBss(owner, peer, bssOut, &sample->noiseDbm, nullptr);
+}
+
+bool MtkWlanNativeIf::currentBss(mtk_bss_info &bss, int32_t *noiseDbm, uint64_t *phy) {
+    return coreLoop && coreLoop->runAction(gatedFindBss, this, nullptr, &bss, noiseDbm, phy) == kIOReturnSuccess;
 }
 
 bool MtkWlanNativeIf::joinedSsidForBss(const uint8_t bssid[6], uint8_t ssid[32], uint8_t &ssidLen) {
@@ -1172,24 +1325,27 @@ IOReturn MtkWlanNativeIf::getWCL_TRAFFIC_COUNTERS(apple80211_wcl_traffic_counter
 IOReturn MtkWlanNativeIf::getWCL_BSS_INFO(apple80211_beacon_msg *d) {
     nativeCall(ctl, 'S', 526);
     if (!d) return kIOReturnBadArgument;
-    uint8_t bssid[6];
+    mtk_bss_info bss;
     int32_t noiseDbm = 0;
-    if (!currentBss(bssid, &noiseDbm) || !beaconMsg) return kIOReturnError;
+    uint64_t phy;
+    if (!currentBss(bss, &noiseDbm, &phy)) return kIOReturnError;
     uint8_t linkedSsid[32] = {};
     uint8_t linkedSsidLen = 0;
-    const bool repaired = mtkWclSsid::hidden(curBss->ssid, curBss->ssid_len) &&
-        joinedSsidForBss(bssid, linkedSsid, linkedSsidLen);
-    const uint64_t phy = ctl && ctl->associationPhy() ? ctl->associationPhy()(core, bssid) : 0;
-    buildBeacon(beaconMsg, *curBss, phy, noiseDbm,
+    const bool repaired = mtkWclSsid::hidden(bss.ssid, bss.ssid_len) &&
+        joinedSsidForBss(bss.bssid, linkedSsid, linkedSsidLen) &&
+        mtkWclSsid::verifiedBroadcastName(linkedSsid, linkedSsidLen, bss.ie, bss.ie_len, bss.probe_resp);
+    // The scan publisher owns beaconMsg. Build this reply in the caller's buffer.
+    buildBeacon(reinterpret_cast<uint8_t *>(d), bss, phy, noiseDbm,
                 repaired ? linkedSsid : nullptr, repaired ? linkedSsidLen : 0);
-    memcpy(d, beaconMsg, kBeaconHeader + load<uint32_t>(beaconMsg, 0));
     char ssidRecord[96];
-    snprintf(ssidRecord, sizeof(ssidRecord), "cache %u linked %u repaired %u ch %u",
-             curBss->ssid_len, linkedSsidLen, repaired ? 1u : 0u, curBss->channel);
+    snprintf(ssidRecord, sizeof(ssidRecord), "cache %u linked %u proof %u repaired %u ch %u",
+             bss.ssid_len, linkedSsidLen,
+             mtkWclSsid::verifiedBroadcastName(linkedSsid, linkedSsidLen, bss.ie, bss.ie_len, bss.probe_resp) ? 1u : 0u,
+             repaired ? 1u : 0u, bss.channel);
     setProperty("MtkNativeCurrentBssSsid", ssidRecord);
     if (bssInfoTraced++ < 4)
         nativeTrace(ctl, "wcl:bss info answered ch=%u ssidLen=%u repaired=%u ie=%u",
-                    curBss->channel, repaired ? linkedSsidLen : curBss->ssid_len, repaired, curBss->ie_len);
+                    bss.channel, repaired ? linkedSsidLen : bss.ssid_len, repaired, bss.ie_len);
     return kIOReturnSuccess;
 }
 
@@ -1231,12 +1387,12 @@ IOReturn MtkWlanNativeIf::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info 
     for (int i = 0; i < 4; i++) store<uint32_t>(b, verOff[i], ver[i]);
     store<uint16_t>(b, 0xcc + 4, 0xffff);
     store<uint16_t>(b, 0xd4 + 4, 0xffff);
-    uint8_t bssid[6];
+    mtk_bss_info bss;
     uint32_t nrates = 0, rsnLen = 0;
     bool hasVht = false, hasHe = false;
-    if (currentBss(bssid)) {
-        const uint8_t *ie = curBss->ie;
-        const uint32_t n = curBss->ie_len < MTK_BSS_IE_MAX ? curBss->ie_len : MTK_BSS_IE_MAX;
+    if (currentBss(bss)) {
+        const uint8_t *ie = bss.ie;
+        const uint32_t n = bss.ie_len < MTK_BSS_IE_MAX ? bss.ie_len : MTK_BSS_IE_MAX;
         const uint8_t *wpa = nullptr;
         uint32_t wpaLen = 0;
         for (uint32_t p = 0; p + 2 <= n; p += 2 + ie[p + 1]) {
@@ -1250,7 +1406,7 @@ IOReturn MtkWlanNativeIf::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info 
                 }
             } else if (id == 45 && l >= 13) {                                         // HT Capabilities: RX MCS set
                 for (int k = 0; k < 10; k++) b[0xbc + 4 + k] = k < 2 ? v[3 + k] : 0;  // two streams here
-            } else if (id == 191 && l >= 12 && curBss->channel > 14) {               // VHT Capabilities
+            } else if (id == 191 && l >= 12 && bss.channel > 14) {                   // VHT Capabilities
                 hasVht = true;
             } else if (id == 255 && l >= 22 && v[0] == 35) {                          // HE Capabilities (ext id 35)
                 hasHe = true;
@@ -1307,13 +1463,13 @@ void MtkWlanNativeIf::finishJoin(bool ok, const uint8_t bssid[6]) {
             // Only the driver's workqueue enters here. WCL keeps its EHT flag when it
             // reparses a beacon. Drop the old scan object *before* link-up's BSS query
             // if the negotiated link must present a lower PHY than the AP advertised.
-            uint8_t current[6];
+            mtk_bss_info current;
             const bool wasHigher = (publishedPhy & 0xffffffffffffULL) == (phy & 0xffffffffffffULL) &&
                 uint8_t(publishedPhy >> 48) == MTK_PHY_EHT + 1 && uint8_t(phy >> 48) != MTK_PHY_EHT + 1;
             if (uint8_t(phy >> 48) != MTK_PHY_EHT + 1 && (wasHigher ||
-                (currentBss(current) && !memcmp(current, bssid, 6) &&
-                 curBss->ie_len <= sizeof(curBss->ie) &&
-                 mtkWclPhy::copy(nullptr, curBss->ie, curBss->ie_len, phy) < curBss->ie_len))) {
+                (currentBss(current) && !memcmp(current.bssid, bssid, 6) &&
+                 current.ie_len <= sizeof(current.ie) &&
+                 mtkWclPhy::copy(nullptr, current.ie, current.ie_len, phy) < current.ie_len))) {
                 // sendIOUCToWcl requires its workqueue gate held by a non-workloop
                 // thread. A timer callback can meet this contract without holding
                 // the core gate. Never enter WCL from an incompatible context.
@@ -1406,30 +1562,33 @@ void MtkWlanNativeIf::serviceJoin() {
         uint8_t curBssid[6];
         memcpy(curBssid, nmBssid, 6);
         IOLockUnlock(lock);
-        if (up && (reannouncePolls % 100) == 0 && coreLoop && curBss) {                // once a second
+        mtk_bss_info bss;
+        if (up && (reannouncePolls % 100) == 0 && coreLoop) {                         // once a second
             // N-148: gating this on the cache entry's age starved on a channel the core only refreshes during scans (the
             // firmware keeps beacons of the associated AP to itself), and the Family raised BeaconLoss again. The core's
             // own link state is the truth here: it drops the link when the AP goes away, and that reaches the Family as 0xd8.
-            bool found = false;
-            int32_t noiseDbm = 0;
-            if (coreLoop->runAction(gatedFindBss, this, curBssid, &found, &noiseDbm) != kIOReturnSuccess) found = false;
+            LqmObservation sample{};
+            const bool found = coreLoop->runAction(gatedLqmBss, this, curBssid, &bss, &sample) == kIOReturnSuccess;
+            const int32_t noiseDbm = sample.noiseDbm;
             uint8_t m[0x58];
             bzero(m, sizeof(m));
-            uint32_t interval = (found && curBss->beacon_interval) ? curBss->beacon_interval : 100;
+            uint32_t interval = (found && bss.beacon_interval) ? bss.beacon_interval : 100;
             uint32_t perSecond = (1000u * 1000u / 1024u) / interval + 1;               // beacons in the last second, at least 1
             store<uint32_t>(m, 0x54, perSecond);
             postEvent(kEventBeaconCounter, m, sizeof(m));
             if (lqmMsg) {
                 bzero(lqmMsg, kLqmSize);
                 lqmMsg[0] = 1;
-                store<int32_t>(lqmMsg, 4, found ? curBss->rssi : -60);
+                store<int32_t>(lqmMsg, 4, found ? bss.rssi : -60);
                 if (found && noiseDbm < 0) {
                     lqmMsg[0x0e] = 1;
                     store<int16_t>(lqmMsg, 0x10, static_cast<int16_t>(noiseDbm));
                 }
-                store<uint32_t>(lqmMsg, 0x14, lqmTick);                                // a counter that grows: +0x1c > +0x14
-                store<uint32_t>(lqmMsg, 0x1c, lqmTick + 1);
-                store<uint32_t>(lqmMsg, 0x24, rxDelivered ? rxDelivered : 1);           // frames received
+                if (sample.hasTx) {
+                    store<uint32_t>(lqmMsg, 0x14, sample.tx.failures);
+                    store<uint32_t>(lqmMsg, 0x1c, sample.tx.frames);
+                }
+                store<uint32_t>(lqmMsg, 0x24, rxDelivered);
                 store<uint32_t>(lqmMsg, 0x28, perSecond);                               // beacons heard
                 lqmMsg[0x30] = 1;
                 lqmMsg[0x54] = 1;
@@ -1437,15 +1596,16 @@ void MtkWlanNativeIf::serviceJoin() {
                 lqmMsg[0x1d9] = 1;
                 lqmTick++;
                 const IOReturn posted = postEvent(kEventLqmUpdate, lqmMsg, kLqmSize);
-                char record[96];
-                snprintf(record, sizeof(record), "event %u channel %u valid %u dbm %d rc 0x%x",
-                         lqmTick, found ? curBss->channel : 0u, (found && noiseDbm < 0) ? 1u : 0u,
-                         found ? noiseDbm : 0, static_cast<unsigned>(posted));
+                char record[144];
+                snprintf(record, sizeof(record), "event %u channel %u valid %u dbm %d rc 0x%x txKnown %u txFrames %u txFail %u",
+                         lqmTick, found ? bss.channel : 0u, (found && noiseDbm < 0) ? 1u : 0u,
+                         found ? noiseDbm : 0, static_cast<unsigned>(posted), sample.hasTx ? 1u : 0u,
+                         sample.tx.frames, sample.tx.failures);
                 setProperty("MtkNativeLqmNoise", record);
             }
-            int32_t rssi = found ? curBss->rssi : -60;
+            int32_t rssi = found ? bss.rssi : -60;
             if (found && ctl)
-                for (const uint8_t *e = curBss->ie, *end = curBss->ie + (curBss->ie_len > MTK_BSS_IE_MAX ? MTK_BSS_IE_MAX : curBss->ie_len);
+                for (const uint8_t *e = bss.ie, *end = bss.ie + (bss.ie_len > MTK_BSS_IE_MAX ? MTK_BSS_IE_MAX : bss.ie_len);
                      e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1])
                     if (e[0] == 7 && e[1] >= 3) { ctl->noteApCountry(e + 2); break; }   // Country element
             reportLinkQuality(rssi >= -75 ? 100 : rssi >= -85 ? 50 : 20);
@@ -1457,10 +1617,9 @@ void MtkWlanNativeIf::serviceJoin() {
         // Family still needs the complete link-up sequence for that real link.
         bool want = radioUp && !nmLinkUp && !linkDownPending;
         IOLockUnlock(lock);
-        uint8_t bssid[6];
-        if (want && currentBss(bssid)) {
-            if (miscTraced++ < 12) nativeTrace(ctl, "wcl:link restored by core, announcing again ch=%u", curBss->channel);
-            finishJoin(true, bssid);
+        if (want && currentBss(bss)) {
+            if (miscTraced++ < 12) nativeTrace(ctl, "wcl:link restored by core, announcing again ch=%u", bss.channel);
+            finishJoin(true, bss.bssid);
         }
         return;
     }
