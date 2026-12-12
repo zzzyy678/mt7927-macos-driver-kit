@@ -5,19 +5,39 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-VERSION=$(cat VERSION)
-NAME="mt7927-macos-driver-kit-${VERSION}"
-DIST="$ROOT/dist"
-ARCHIVE="$DIST/${NAME}.tar.gz"
+if [ ! -e .git ]; then
+  echo "Packaging requires a Git checkout." >&2
+  exit 1
+fi
+status=$(git status --porcelain --untracked-files=normal)
+if [ -n "$status" ]; then
+  echo "Commit the intended release files before packaging. The archive is made from HEAD." >&2
+  exit 1
+fi
+python3 tools/update-manifest.py --check
 
-mkdir -p "$DIST"
-git archive --format=tar.gz --prefix="${NAME}/" -o "$ARCHIVE" HEAD
-
-if command -v shasum >/dev/null 2>&1; then
-  (cd "$DIST" && shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
-else
-  (cd "$DIST" && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+version=$(git show HEAD:VERSION)
+version_pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+if [[ ! "$version" =~ $version_pattern ]]; then
+  echo "VERSION must contain a version such as 0.2.0 or 0.2.0-rc.1." >&2
+  exit 1
 fi
 
-printf 'Created %s\n' "$ARCHIVE"
-printf 'Checksum %s\n' "$DIST/${NAME}.tar.gz.sha256"
+name="mt7927-macos-driver-kit-$version"
+archive="$name.tar.gz"
+dist="$ROOT/dist"
+mkdir -p "$dist"
+staging=$(mktemp -d "$dist/.package.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT
+
+git archive --format=tar.gz --prefix="$name/" -o "$staging/$archive" HEAD
+(
+  cd "$staging"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$archive" > "$archive.sha256"
+  else
+    sha256sum "$archive" > "$archive.sha256"
+  fi
+)
+mv -f "$staging/$archive" "$staging/$archive.sha256" "$dist/"
+printf 'Created %s\nChecksum %s\n' "$dist/$archive" "$dist/$archive.sha256"

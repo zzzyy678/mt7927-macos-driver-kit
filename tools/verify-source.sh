@@ -19,6 +19,9 @@ printf 'Restoring and verifying vendor firmware\n'
 ./tools/restore-vendor-blobs.sh
 
 printf 'Verifying source manifest\n'
+if [ -e .git ]; then
+  python3 tools/update-manifest.py --check
+fi
 if command -v shasum >/dev/null 2>&1; then
   if shasum -a 256 -c MANIFEST.sha256 >/dev/null; then
     printf 'Source manifest verified\n'

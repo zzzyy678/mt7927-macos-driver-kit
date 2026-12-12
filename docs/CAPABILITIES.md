@@ -1,80 +1,69 @@
-# Capability Declaration
+# 能力与验证状态
 
-This document defines what the repository claims to implement and what it deliberately does not claim. Status applies to the source in the repository, not to every possible host, firmware, access point, or OpenCore configuration.
+[English](CAPABILITIES.en.md) · [项目首页](../README.md)
 
-The entries below summarize project capabilities across tested builds. The [December field report](FIELD-BASELINE-2026-12.md) lists the results tied to the December field binaries and the shared source still awaiting hardware validation.
+当前共享源码已完成本地构建和离线测试。共享版移除了两项绑定现场网络的诊断，因此生成的 Core 和 Native 构件有各自的新 UUID 与 SHA-256，仍待实机验证。表中的「历史实测」对应有记录的既有构件。 [构建身份](SOURCE-REPRODUCIBILITY.md) · [12 月实机报告](FIELD-BASELINE-2026-12.md) · [硬件兼容性](COMPATIBILITY.md)
 
-## Status definitions
-
-| Status | Meaning |
+| 状态 | 含义 |
 |---|---|
-| Verified | Built and exercised on the recorded development hardware. |
-| Implemented | Source and integration paths exist, but validation is incomplete or environment-dependent. |
-| Experimental | Available only as an experiment or boot-time opt-in. It is not a supported production feature. |
-| Not implemented | The repository has no complete implementation. Relevant macOS interfaces may return `kIOReturnUnsupported`. |
+| 历史实测 | 记录中的既有构件在开发机上验证过表中所述行为 |
+| 已实现 | 共享源码包含对应路径，实机覆盖仍待补齐 |
+| 离线测试通过 | 当前源码的测试已通过，仍待实机验证 |
+| 实验 | 功能用于开发或专门测试，部分功能需显式启用 |
+| 未实现 | 当前源码缺少完整功能，相关 macOS 接口可能返回 `kIOReturnUnsupported` |
 
-## Wi-Fi capabilities
+## Wi-Fi
 
-| Capability | Status | Declaration |
+| 能力 | 状态 | 证据与限制 |
 |---|---|---|
-| MT7927 PCIe initialization and firmware load | Verified | The core initializes the supported MT7927/MT6639 PCIe function on the documented macOS x86_64 target. |
-| Infrastructure station mode | Verified | Scan, authentication, association, link setup, rejoin, and Ethernet data transport are implemented. |
-| 2.4 GHz | Verified | HE20 association and data transfer have been exercised with WPA2, WPA3-SAE, and WPA2/WPA3 transition profiles. |
-| 5 GHz | Verified | EHT80 operation and secured association have been exercised with WPA2, WPA3-SAE, and WPA2/WPA3 transition profiles. Wider 5 GHz operation depends on the AP and firmware. |
-| 6 GHz | Verified | Association and data transfer are implemented. EHT160 has been exercised with WPA3-SAE and PMF. |
-| 20, 40, and 80 MHz | Implemented | The bandwidth-selection and fallback paths exist. 80 MHz has hardware evidence; lower widths are not all release-qualified individually. |
-| 160 MHz | Verified | A 6 GHz EHT160 association/data path has been exercised. Actual width depends on the AP and firmware. |
-| 320 MHz | Not implemented | No active 320 MHz or 320 MHz EHT operation is programmed. The project does not claim 6 GHz EHT320. |
-| 2x2 MIMO | Verified | The validated 160 MHz records use two spatial streams. |
-| HT/VHT/HE | Implemented | Legacy, VHT, and HE capability/rate paths exist. HE160 is the release-qualified mode recorded in the included test evidence. |
-| EHT/802.11be | Verified | A cold boot associated using EHT and macOS reported the link as 802.11be. EHT firmware setup, association validation, status, and rate reporting are implemented for the supported 80/160 MHz profiles. |
-| EHT puncturing | Not implemented | A punctured subchannel map is not programmed. |
-| Multi-link operation (MLO) | Not implemented | Optional EHT MLO fields are not advertised and no multi-link station state machine is present. |
-| WPA2-PSK | Verified | CCMP/GCMP WPA2-PSK association and key installation are implemented. |
-| WPA3-SAE | Verified | Ordinary SAE H2E and PMF are implemented on 2.4, 5, and 6 GHz. Pure SAE and transition BSS profiles have been exercised on the documented hardware. |
-| WPA2/WPA3 transition mode | Verified | Mixed RSN profiles connect with SAE on 2.4 and 5 GHz while retaining PMF. |
-| OWE | Implemented | Open-mesh transition and OWE association paths exist. Coverage across all bands and APs is incomplete. |
-| Country injection using `mtkcountry` | Implemented | A two-letter country boot argument can drive the regulatory profile. The operator remains responsible for legal channel and power settings. |
-| Automatic association and rejoin | Verified | Saved-network association and recovery paths exist for the validated environment. |
-| Native macOS Wi-Fi scan/status menu plumbing | Implemented | The native front end provides the WCL/IO80211 scan and link interface needed by the system UI. |
-| Wi-Fi noise-per-antenna API | Not implemented | `getWIFI_NOISE_PER_ANT` returns unsupported. Noise figures in system UI can be absent or inaccurate. |
-| MIMO diagnostic API | Not implemented | `getMIMO_STATUS` returns unsupported. This does not change the verified 2x2 data path. |
-| Full country-channel enumeration APIs | Not implemented | The restricted channel-list getters return unsupported; `mtkcountry` injection remains separate. |
-| AP/hotspot mode | Not implemented | `setAP_MODE` returns unsupported. |
-| IBSS/ad-hoc mode | Not implemented | `setIBSS_MODE` returns unsupported. |
-| Wi-Fi Direct/P2P | Not implemented | The repository does not provide a complete P2P device or session implementation. |
-| Wi-Fi sleep/wake recovery | Not implemented | The driver acknowledges power-state messages but does not restore firmware, rings, or association after system sleep. |
-| Wake-on-Wireless and TCP keepalive offload | Not implemented | The associated macOS power/offload interfaces return unsupported. |
-| Ranging and location services | Not implemented | Ranging capability, start, and authenticate interfaces return unsupported. |
-| Background scan cache and WNM offload | Not implemented | These optional host offloads are not implemented. |
-| Thermal, power-budget, LQM, dynamic-SAR, and crash-dump APIs | Not implemented | Optional telemetry and platform-management interfaces return unsupported. |
+| MT7927 PCIe 初始化与固件加载 | 历史实测 | 在 macOS Tahoe x86_64 开发机验证了设备初始化和固件加载 |
+| 基础设施客户端 | 历史实测 | 支持扫描、认证、关联、重连和数据传输。现场仍观察到个别切网重试和停收 |
+| 2.4 GHz | 历史实测 | 12 月的回退参考构件验证了 WPA2-PSK、HE20 双流。更早的构件另有纯 SAE 和 WPA2/WPA3 混合模式记录 |
+| 5 GHz | 历史实测 | 12 月的回退参考构件自动关联至 EHT80 双流，在混合模式 AP 上协商了 WPA3-SAE 和 PMF。纯 SAE 与 WPA2 的记录来自既有测试 |
+| 6 GHz | 历史实测 | 12 月 10 日，Mac 和 AP 都确认了 EHT160 双流、WPA3-SAE 和 PMF。暖态内网 TCP 为上行 605.4 Mbps、下行 633.9 Mbps。较早一轮为 572.7 和 429.7 Mbps，并发生下行停收。12 月 12 日的只读检查未发现运行中的 6 GHz BSS。可重复吞吐、负载下发送 PHY 速率及跨实际信道授权到期的传输仍待验收 |
+| 20、40、80 和 160 MHz | 已实现 | 带宽选择和回退路径已实现。已有 20、80 和 160 MHz 的实机证据。40 MHz 单项验收待补 |
+| 2×2 MIMO | 历史实测 | 已记录的 5 GHz EHT80 和 6 GHz EHT160 连接使用两条空间流 |
+| HT、VHT 和 HE | 已实现 | 源码包含各模式的能力及速率路径，历史记录涵盖 HE20 和 HE160 |
+| EHT / 802.11be | 历史实测 | macOS 曾在冷启动后报告活动链路为 `802.11be`。EHT 80/160 MHz 路径具备固件配置、关联检查以及状态和速率报告 |
+| 320 MHz、EHT 打孔和多链路操作（MLO） | 未实现 | 现有 EHT 实测最高为 160 MHz |
+| WPA2-PSK | 历史实测 | 已验证 WPA2-PSK 关联与密钥安装 |
+| WPA3-SAE | 历史实测 | 源码包含 SAE H2E 与 PMF 路径。历史实测覆盖 2.4、5 和 6 GHz，各频段证据对应不同测试构件与 AP 配置 |
+| WPA2/WPA3 混合模式 | 历史实测 | 2.4 和 5 GHz 的既有测试记录了客户端选择 SAE 并启用 PMF。12 月的回退参考构件重点复验了 5 GHz |
+| OWE | 已实现 | 源码包含 Enhanced Open（Opportunistic Wireless Encryption）关联路径。各频段和 AP 配置的覆盖仍待补齐 |
+| 国家或地区配置 | 已实现 | `mtkcountry` 接受两个字母的国家或地区代码。实际信道和功率须符合当地规定 |
+| macOS Wi-Fi 菜单、扫描和链路状态 | 已实现 | Native 通过 WCL/IO80211 提供系统菜单所需的扫描结果与关联状态 |
+| 逐天线噪声和 MIMO 诊断 | 未实现 | `getWIFI_NOISE_PER_ANT` 和 `getMIMO_STATUS` 暂不可用。空间流数据以链路记录为准 |
+| 完整信道列表枚举 | 未实现 | macOS 受限信道列表接口暂不可用 |
+| AP/热点、IBSS 和 Wi-Fi Direct | 未实现 | 目前的实机范围为基础设施客户端模式 |
+| Wi-Fi 睡眠和唤醒 | 未实现 | 休眠后的固件、队列和关联恢复仍待实现 |
+| Wake-on-Wireless、TCP 保活和 WNM 卸载 | 未实现 | 相关 macOS 电源和卸载接口暂不可用 |
+| 测距、位置服务和后台扫描缓存卸载 | 未实现 | 普通扫描与 Native 扫描结果缓存另有实现 |
+| 温度、功耗预算、LQM、动态 SAR 和崩溃转储接口 | 未实现 | 这些可选的系统诊断与平台管理接口暂不可用 |
 
-The exact sub-6 GHz build identities, AP protocol evidence, and throughput results are recorded in [WPA3-SUB6.md](WPA3-SUB6.md).
+[历史 2.4/5 GHz SAE 与混合模式测试](WPA3-SUB6.md) · [12 月 EHT160 与停收记录](FIELD-BASELINE-2026-12.md) · [早期 HE160 测速记录](SPEED-TEST-6GHZ.md)
 
-## AWDL and AirDrop
+## AWDL 和 AirDrop
 
-| Capability | Status | Declaration |
+| 能力 | 状态 | 证据与限制 |
 |---|---|---|
-| `awdl0` creation and IO80211 configuration | Experimental | The native driver can register the AWDL interface and service the supported configuration slots when enabled. |
-| AWDL synchronization/state storage | Experimental | Configuration records and bounded state echoing are implemented. |
-| AWDL radio-window acquire | Experimental | A bounded ROC dwell exists but is disabled by default because real tests could stall the infrastructure link. |
-| AWDL packet TX/RX | Not implemented | `awdlTxSubmission()` completes packets on the host without transmitting them, and the RX submission path does not deliver radio frames. |
-| AirDrop discovery interoperability | Experimental | Device discovery has been observed on some macOS versions and device combinations, but parity with Apple hardware is not established. |
-| AirDrop file transfer | Not implemented | The host-only AWDL queue does not carry file-transfer traffic. |
+| `awdl0` 注册和 IO80211 配置 | 实验 | Native 可注册 AWDL 接口并处理部分配置 |
+| 同步状态和无线驻留窗口 | 实验 | 可记录并回显一部分同步状态。受限的无线驻留请求默认关闭，曾影响正常 Wi-Fi 链路 |
+| AirDrop 设备发现 | 实验 | 部分 macOS 与设备组合出现过设备发现，结果依赖测试环境 |
+| AWDL 空口收发与 AirDrop 文件传输 | 未实现 | `awdlTxSubmission()` 只在主机侧完成提交。AWDL 接收路径尚未交付无线帧，文件传输链路尚未建立 |
 
-AWDL experiments require the relevant boot-time opt-ins and are not part of the safe default configuration.
+## 蓝牙
 
-## Bluetooth capabilities
-
-| Capability | Status | Declaration |
+| 能力 | 状态 | 证据与限制 |
 |---|---|---|
-| MT7925/MT6639 USB firmware loading | Verified | The loader downloads firmware, sends function-control commands, and releases the USB interface for the system Bluetooth stack. |
-| Basic Bluetooth pairing and audio handoff | Verified with external components | Pairing/audio operation has been exercised with BlueToolFixup and the documented platform fixes. Those external components are not included here. |
-| Offline HCI command-order adapter | Verified offline | The adapter has deterministic regression coverage. |
-| Runtime HCI command interception | Not implemented | The current loader releases the USB interface and has no complete runtime transport integration. |
-| Experimental Bluetooth receive path | Experimental | The receiver candidate has offline tests and recorded hardware counters, but is not a general production transport. |
-| Bluetooth sleep/wake | Not implemented | Sleep messages are acknowledged without a firmware or USB restore sequence. Power-off and restart reset paths are implemented. |
+| MT7925/MT6639 USB 固件加载 | 历史实测 | MtkBt 下载固件、发送功能控制命令，并将 USB 接口交还 macOS 蓝牙栈。12 月回退后已核对控制器枚举 |
+| 基本配对与音频 | 历史实测 | 早期结果依赖 BlueToolFixup 等外部组件和平台配置。12 月仅核对控制器枚举 |
+| HCI 命令顺序适配器 | 离线测试通过 | 当前仓库包含确定性的命令顺序回归测试 |
+| RX 接收候选 | 实验 | 已运行离线回归，运行时 USB 传输集成仍待验证 |
+| 运行时 HCI 拦截 | 未实现 | 标准加载器在固件初始化后交还 USB 接口 |
+| 蓝牙睡眠和唤醒 | 未实现 | 现有路径包含关机与重启时的复位处理，睡眠后的固件与 USB 恢复仍待实现 |
 
-## Reporting changes
+[蓝牙源码与构建入口](../bluetooth/README.md) · [安装和回退](INSTALL.md)
 
-Claims should move status only when a reproducible build and hardware test support the change. A source-only implementation is not labeled verified, and a successful discovery result is not labeled as complete AirDrop support.
+## 更新能力记录
+
+提交实机结果时记录源码提交、构件 UUID 与 SHA-256、macOS 构建号、PCI/USB 标识及 AP 协商数据。吞吐记录应注明测试方向、持续时间、空间流、信道宽度和安全模式。共享日志前请清理个人或现场标识。 [测试指引](TESTING.md) · [隐私指引](PRIVACY.md)

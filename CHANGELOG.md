@@ -1,33 +1,23 @@
-# Changelog
+# 更新日志
 
-All notable repository-level changes are recorded here. Component versions are listed separately because the Wi-Fi and Bluetooth trees have independent histories.
+**简体中文** · [English](CHANGELOG.en.md)
 
-## Unreleased
+Wi-Fi 和蓝牙组件各自维护版本号。此处记录仓库级变更。
 
-- Synchronized the December Wi-Fi field baseline, including bounded partial scans and firmware scan receipts, same-channel grant renewal, stricter broadcast-name evidence, and preservation of EHT during a 5 GHz SAE association comeback.
-- Added the December field evidence, build provenance, and remaining receive-stall and 6 GHz verification work. Removed lab-specific Wi-Fi diagnostic identifiers from the shared sources.
+## 0.2.0-rc.1 · 源码预览
 
-- Fixed online scan completion parsing so a sequence-matched `SCAN_DONE_BASIC` event is accepted by its firmware state, rather than requiring the diagnostic complete-channel count to equal the submitted channel count.
-- Retained scanned BSS entries for five minutes so 5 GHz results found during the boot sweep remain available while an RF3 station owns the shared band-1 radio.
-- Matched the Native scan-result delivery window to the five-minute core cache and coalesced repeated wildcard scan requests that would otherwise cancel each other during network switching.
-- Allowed the Native front end to announce a link recovered by the core after an initial explicit join failure, removing the empty Wi-Fi-list interval during first connect and network switches.
-- Scoped EHT-to-HE fallback to one association attempt and reset it at link teardown, so a later manual reconnect retries EHT instead of remaining pinned to 802.11ax.
-- Extended the fresh RF3 power receipt across a network switch from 30 to 120 seconds while retaining the same BSSID, channel, country and power checks.
-- Suppressed anonymous hidden-BSS entries in Native scan delivery when their SSID cannot be recovered, keeping "hidden network" rows out of the macOS Wi-Fi menu while preserving the currently authorized hidden network.
-- Recorded the authoritative SSID from the core's connected status so Native can name a core-recovered current network even when no new WCL join request carried that SSID.
-- Added regression coverage for valid 11-of-36 completion reports, alternate TLV order, malformed lengths, wrong sequence/state, and missing unsolicited-event flags.
+- 仓库首页改为中文默认，配套英文版及双语构建、安装、兼容性、测试与发布说明。
+- 整理 12 月实测证据、原现场构件与共享构件身份，以及 6 GHz 与停收问题的验收范围。
+- 同步固件扫描完成回执、部分扫描、同信道授权续期和 5 GHz SAE 重试时对 EHT 的保留。
+- 完善扫描结果保留和重复扫描合并。关联恢复后重新向 macOS 发布当前网络名，主动发出的后续连接不再沿用上一关联的 HE 降级状态。
+- 对无线结果派发和隐藏名称恢复增加回归测试。从共享源码移除绑定现场网络的两项诊断。
+- 分支推送同时检查仓库源码和解包后的归档。发布标签触发草稿生成。
 
-## 0.1.0 - 2026-12-04
+[中英发布说明](docs/releases/v0.2.0-rc.1.md)
 
-- Prepared the source archive for public release.
-- Added repository licensing, contribution, security, support, and compatibility documentation.
-- Added deterministic source verification and packaging.
-- Added hosted source-validation CI and a tag-based source release workflow.
-- Added an explicit implemented, verified, experimental, and unsupported capability matrix.
-- Recorded cold-boot EHT association with macOS reporting the Wi-Fi link as 802.11be.
-- Sanitized local paths, private network details, and personal test identifiers.
-- Made the included diagnostic scripts configurable and removed an environment-specific collector.
-- Preserved the verified Wi-Fi source identities:
-  - MT7927 core `0.13.349`
-  - Native front end `0.4.16d45`
-- Preserved the MtkBt `0.2.5` source trees and the latest Bluetooth receive candidate.
+## 0.1.0 · 2026-12-04
+
+- 整理首个源码版的许可、贡献、兼容性、支持和安全报告说明。
+- 加入源码清单、离线校验、可重复打包和基于标签的发布流程。
+- 记录冷启动后 EHT 关联及 macOS 的 `802.11be` 状态，并区分已验证与实验能力。
+- 保留 Wi-Fi Core `0.13.349`、Native `0.4.16d45`、MtkBt `0.2.5` 及蓝牙 RX 实验源码。

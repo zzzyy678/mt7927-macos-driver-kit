@@ -12,7 +12,7 @@ The core and native outputs have separate bundle identifiers, UUIDs, and source 
 
 ## Bluetooth
 
-The MtkBt source trees implement USB firmware loading for MediaTek Bluetooth functions. The stable loader and receive-path candidate share a base but carry independent bundle identities.
+The MtkBt source trees implement USB firmware loading for MediaTek Bluetooth functions. The standard loader and receive-path candidate are separate builds that share the `org.watchthelight.MtkBt` bundle identifier. Load one per test configuration.
 
 `bluetooth/mt6639-hci-order` is an offline command-ordering component. It requires integration with a runtime USB transport before it can process host HCI commands.
 

@@ -2,7 +2,7 @@ name: Source validation
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -15,8 +15,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - name: Validate source and offline tests
-        run: ./tools/verify-source.sh
+      - name: Validate checkout and offline tests
+        run: make verify
+      - name: Verify the source archive outside Git
+        shell: bash
+        run: |
+          make package
+          name="mt7927-macos-driver-kit-$(cat VERSION)"
+          (cd dist && sha256sum --check "$name.tar.gz.sha256")
+          destination=$(mktemp -d)
+          trap 'rm -rf "$destination"' EXIT
+          tar -xzf "dist/$name.tar.gz" -C "$destination"
+          make -C "$destination/$name" verify

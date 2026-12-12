@@ -1,4 +1,4 @@
-name: Source release
+name: Prepare source release draft
 
 on:
   push:
@@ -14,20 +14,33 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - name: Check tag and source
         run: |
-          version="$(cat VERSION)"
-          test "${GITHUB_REF_NAME}" = "v${version}"
-          ./tools/verify-source.sh
-          ./tools/package-release.sh
-      - name: Publish release
+          version=$(cat VERSION)
+          test "$GITHUB_REF_NAME" = "v$version"
+          make verify
+          make package
+      - name: Create release draft
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            dist/*.tar.gz dist/*.tar.gz.sha256 \
-            --title "MT7927 / MT6639 Driver Kit ${GITHUB_REF_NAME}" \
-            --generate-notes
+          version=$(cat VERSION)
+          archive="dist/mt7927-macos-driver-kit-$version.tar.gz"
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          flags=(--draft --verify-tag)
+          if [[ "$version" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          if [[ -f "$notes" ]]; then
+            flags+=(--notes-file "$notes")
+          else
+            flags+=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
+            --title "MT7927 / MT6639 Driver Kit $GITHUB_REF_NAME" "${flags[@]}"

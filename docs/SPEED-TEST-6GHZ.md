@@ -1,5 +1,7 @@
 # 6 GHz Bidirectional Throughput Record
 
+This document records an earlier HE160 test. See the [December EHT160 field results](FIELD-BASELINE-2026-12.md#hardware-evidence) for the later Wi-Fi 7 measurements.
+
 This record is historical test evidence, not a minimum-performance guarantee.
 
 ## Link

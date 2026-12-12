@@ -1,123 +1,54 @@
-# MT7927 / MT6639 macOS Driver Kit
+# MT7927 / MT6639 macOS 驱动
 
-[![Source validation](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
-[![License: ISC with component exceptions](https://img.shields.io/badge/license-ISC%20with%20exceptions-blue.svg)](NOTICE.md)
-[![Wi-Fi 7 EHT verified](https://img.shields.io/badge/Wi--Fi%207-EHT%20verified-brightgreen.svg)](docs/CAPABILITIES.md)
+**简体中文** · [English](README.en.md)
 
-Reproducible macOS kernel driver components for MediaTek MT7927 Wi-Fi 7 and MT6639 Bluetooth devices. macOS has reported an active EHT link as `802.11be` in prior hardware tests. See the [December field report](docs/FIELD-BASELINE-2026-12.md) for the test conditions and validation still pending on this branch.
+[![源码校验](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml/badge.svg?branch=field%2F2026-12-12-baseline)](https://github.com/zzzyy678/mt7927-macos-driver-kit/actions/workflows/ci.yml)
+[![许可与声明](https://img.shields.io/badge/License-ISC%20%2B%20component%20terms-blue.svg)](NOTICE.md)
 
-This is an independent community project. It is not affiliated with or supported by Apple or MediaTek. Kernel extensions can prevent a system from booting, so review the source, maintain an offline recovery path, and test on non-critical hardware.
+适用于 **x86_64 macOS** 的 MediaTek MT7927 Wi-Fi 7 与 MT6639 / MT7925 蓝牙驱动源码。Wi-Fi 由底层 Core 和接入 macOS Wi-Fi 系统的 Native 组件组成。
 
-## Components
+> **0.2.0-rc.1 · 源码预览**
+>
+> 本分支可在本地构建并运行离线测试。当前源码移除了两项绑定现场网络的诊断，生成的构件有新的 UUID 和哈希，仍待实机复验。下表记录的是原实测构件的结果。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
 
-| Component | Purpose | Current source version |
-|---|---|---|
-| `wifi/core` | MT7927 PCIe Wi-Fi core driver | `0.13.350` |
-| `wifi/native` | `IO80211`/Skywalk native front end | `0.4.16d45` |
-| `bluetooth/mtbt-0.2.5-source` | MT7925/MT6639 Bluetooth firmware loader | `0.2.5` |
-| `bluetooth/mtbt-rx-candidate-source` | Latest Bluetooth receive-path experiment | `0.2.5` |
-| `bluetooth/mt6639-hci-order` | Offline HCI command-order adapter and tests | development |
+## 实机记录
 
-Wi-Fi field testing used a macOS Tahoe x86_64 development system. Bluetooth firmware loading and controller enumeration were observed in the field. The receiver candidate passed its offline regression suite, and its runtime USB transport integration remains experimental.
+| 频段 | 已观察到的链路 | 安全模式 |
+| --- | --- | --- |
+| **2.4 GHz** | HE20，双流 | WPA2-PSK |
+| **5 GHz** | EHT80，双流，重启后自动关联 | 混合模式 AP 上协商 WPA3-SAE，启用 PMF |
+| **6 GHz** | EHT160，双流，macOS 与 AP 两端核对 | WPA3-SAE，启用 PMF |
 
-## Wireless capabilities observed in the field
+6 GHz 暖态内网 TCP 测得 **605.4 Mbps 上行、633.9 Mbps 下行**。同版首轮为 572.7 / 429.7 Mbps，并有一次停收，后续一次选网需要重试。持续双向 600 Mbps、负载下 TX PHY 及跨实际信道授权到期仍待复验。Linux 上游 #112 单独跟踪。[完整实测记录](docs/FIELD-BASELINE-2026-12.md)
 
-| Capability | Verified result |
-|---|---|
-| Wi-Fi generation | EHT/802.11be |
-| System reporting | macOS reports the active link as `802.11be` |
-| Association | Previous cold-boot EHT association and current 5 GHz auto-join after reboot; intermittent retries recorded |
-| Channel width | 20, 40, 80, and 160 MHz paths implemented, with 80 MHz and 160 MHz hardware evidence |
-| Spatial streams | 2x2 MIMO |
-| Security | WPA2-PSK, WPA3-SAE with PMF, and WPA2/WPA3 transition mode |
-| Wi-Fi bands | 2.4, 5, and 6 GHz verified. Sub-6 GHz SAE and transition mode are release-qualified on the documented target |
-| Data path | A 6 GHz EHT160 warm run reached 605.4 Mbps up and 633.9 Mbps down. An earlier run reached 572.7 and 429.7 Mbps |
-| Bluetooth | MT6639/MT7925 firmware loading and handoff to the macOS Bluetooth stack |
+蓝牙实测覆盖固件加载和控制器枚举。蓝牙 RX、AWDL 和 AirDrop 发现仍属实验，AirDrop 文件传输、320 MHz、MLO 和休眠唤醒恢复未提供。[完整能力表](docs/CAPABILITIES.md)
 
-EHT support does not imply every Wi-Fi 7 optional feature. The verified EHT path is limited to the profiles and widths supported by this driver.
+## 构建
 
-## December field baseline
-
-This branch carries Core and Native derived from the December field baseline. The shared source removes two site-specific diagnostics and builds different executable hashes. The [build identities](docs/SOURCE-REPRODUCIBILITY.md) distinguish the locally rebuilt source from the original field binaries. The shared build is pending hardware qualification.
-
-The [field report](docs/FIELD-BASELINE-2026-12.md) records 2.4 GHz HE20/WPA2, 5 GHz EHT80 with SAE/PMF on a transition-mode AP, the historical 6 GHz EHT160 run, and the remaining receive-stall work.
-
-## Quick start
-
-Requirements:
-
-- macOS with Xcode Command Line Tools
-- Apple clang and a compatible macOS SDK
-- Python 3
-- Git
-
-Clone, validate, and build:
+构建需要 Git、Python 3 和 Xcode。已验证的组合是 **Wi-Fi 使用 macOS SDK 27.2，蓝牙使用 macOS SDK 26.5**。可从 [Releases](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases) 获取已发布标签的源码，或按下方命令检出候选分支。将变量改为本机的 26.5 SDK 路径。
 
 ```sh
 git clone --branch field/2026-12-12-baseline https://github.com/zzzyy678/mt7927-macos-driver-kit.git
 cd mt7927-macos-driver-kit
-./tools/verify-source.sh
-./tools/build-all.sh
-```
-
-Some Bluetooth versions require an older compatible SDK:
-
-```sh
-BT_SDK_ROOT=/path/to/MacOSX26.5.sdk ./tools/build-all.sh
-```
-
-Generated bundles are written beneath the component `out/` directories. They are not committed.
-
-## Validation and packaging
-
-```sh
 make verify
-make build
-make package
+BT_SDK_ROOT=/path/to/MacOSX26.5.sdk make build
 ```
 
-`make verify` checks the source manifest, restores the vendor firmware, runs the Bluetooth offline regressions, and performs Python syntax checks. `make package` creates a deterministic source archive and SHA-256 file under `dist/`.
+| 组件 | 源码 | 本地构件 |
+| --- | --- | --- |
+| Wi-Fi Core | [`wifi/core`](wifi/core) | `wifi/core/out/MtkWlan.kext` |
+| Wi-Fi Native | [`wifi/native`](wifi/native) | `wifi/native/integrated/out/MtkWlanNative.kext` |
+| 蓝牙固件加载器 | [`bluetooth/mtbt-0.2.5-source`](bluetooth/mtbt-0.2.5-source) | `bluetooth/mtbt-0.2.5-source/out/MtkBt.kext` |
 
-The hosted CI workflow validates the source and offline test suites. Hardware build, load, association, link-width, and throughput results must still be evaluated on a supported Mac and access point.
+构建过程只生成本地文件。安装前请核对目标 macOS ABI、PCI/USB 匹配、OpenCore 配置和离线回退路径。蓝牙实验构件与标准加载器共用 bundle ID，每次只选用一个。[安装与恢复](docs/INSTALL.md)
 
-## Capability status
+## 文档与反馈
 
-The project distinguishes hardware-verified functions, incomplete extensions, and unsupported optional features.
+| 要找的内容 | 文档 |
+| --- | --- |
+| 硬件、系统版本与 ABI | [兼容性](docs/COMPATIBILITY.md) |
+| 实现、实验与待验收能力 | [能力表](docs/CAPABILITIES.md) |
+| 构件 UUID、SHA-256 与离线测试 | [构建身份](docs/SOURCE-REPRODUCIBILITY.md) · [测试指南](docs/TESTING.md) |
+| 更新内容和发布流程 | [更新日志](CHANGELOG.md) · [发布流程](docs/RELEASE.md) |
 
-- Hardware evidence from prior builds covers MT7927 infrastructure networking, scanning, WPA2-PSK, WPA3-SAE/PMF, sub-6 GHz transition mode and active `802.11be` reporting. The December field report identifies the builds and profiles tested this round.
-- Implemented but not fully qualified: OWE.
-- Experimental: AWDL/AirDrop interface and discovery plumbing. AWDL radio packet TX/RX is not implemented.
-- Not implemented: 320 MHz, EHT puncturing, MLO, AP/IBSS/P2P mode, Wi-Fi sleep/wake recovery, Bluetooth sleep/wake, and optional diagnostics or offload APIs.
-
-See [docs/CAPABILITIES.md](docs/CAPABILITIES.md) for the complete declaration.
-
-## Repository layout
-
-- `wifi/core`: MT7927 core source, ABI headers, build scripts, and firmware checksums
-- `wifi/native`: matching native front end and target ABI metadata
-- `bluetooth`: firmware loaders, receive-path experiments, HCI-order tests, and upstream notices
-- `vendor-blobs`: chunked firmware required to build
-- `docs`: capabilities, reproducibility, architecture, testing, and release documentation
-- `tools`: restore, verify, build, and package entry points
-
-## Installation
-
-Read [docs/INSTALL.md](docs/INSTALL.md) before loading any bundle. The repository does not contain signed or notarized kexts, and the component `Info.plist` files may require adaptation to a particular PCI/USB path, platform build, and OpenCore configuration.
-
-## Contributing
-
-Bug reports should include the hardware model, chip ID, macOS build, OpenCore version, relevant console logs, and a minimal reproduction. Remove passwords, serial numbers, Wi-Fi credentials, personal hostnames, MAC addresses, and private IP addresses before posting.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
-
-## Licensing
-
-Repository-level scripts and documentation are ISC licensed. Driver and firmware components retain their original licenses and attribution:
-
-- `wifi/core/LICENSE`
-- `wifi/native/LICENSE`
-- `bluetooth/mtbt-0.2.5-source/LICENSE`
-- `bluetooth/mtbt-rx-candidate-source/LICENSE`
-- `LICENSES/`
-
-See [NOTICE.md](NOTICE.md) for the complete component map and redistribution requirements.
+[提交兼容性报告](https://github.com/zzzyy678/mt7927-macos-driver-kit/issues/new/choose)前，请记录源码提交、macOS 构建号、设备 ID 和脱敏日志。安全问题请走[私下报告渠道](SECURITY.md)。项目脚本和文档采用 ISC 许可，各组件及固件适用各自条款。[许可与归属](NOTICE.md)

@@ -16,7 +16,7 @@ Every component retains its own `LICENSE`, `LICENSES`, `NOTICE.md`, and source-l
 
 ## MediaTek firmware
 
-Firmware files are redistributed only under the permissions and restrictions stated in `LICENSES/LICENCE.mediatek` and the component `LICENSES` directories. They are intended for use with devices containing MediaTek chipsets and are not offered as part of a GPL or LGPL covered work.
+The firmware chunks accompany the driver source and retain their component terms. See the [Wi-Fi firmware terms](wifi/core/LICENSES/LICENCE.mediatek), the [Bluetooth firmware terms](bluetooth/mtbt-0.2.5-source/LICENSES/LICENCE.mediatek), and the [firmware hashes](docs/SOURCE-REPRODUCIBILITY.en.md#firmware-integrity). Verify provenance and redistribution rights for the exact bytes before distributing them beyond the current repository.
 
 ## Upstream projects
 

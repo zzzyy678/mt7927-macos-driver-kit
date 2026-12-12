@@ -1,5 +1,5 @@
-name: Bug report
-description: Report a reproducible build, load, association, or runtime failure.
+name: 故障报告 / Bug report
+description: 报告可复现故障 / Report a reproducible build, load, association, or runtime failure.
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -9,45 +9,45 @@ body:
   - type: input
     id: commit
     attributes:
-      label: Source commit
+      label: 源码提交 / Source commit
       placeholder: Full or short Git commit
     validations:
       required: true
   - type: input
     id: hardware
     attributes:
-      label: Hardware
+      label: 硬件 / Hardware
       placeholder: Mac/motherboard model and MT7927/MT6639 identifiers
     validations:
       required: true
   - type: input
     id: software
     attributes:
-      label: Software environment
+      label: 软件环境 / Software environment
       placeholder: macOS build, Xcode/SDK, OpenCore version
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Reproduction steps
+      label: 复现步骤 / Reproduction steps
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected behavior
+      label: 预期结果 / Expected behavior
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Sanitized logs
+      label: 脱敏日志 / Sanitized logs
       render: shell
   - type: checkboxes
     id: privacy
     attributes:
-      label: Privacy check
+      label: 隐私核对 / Privacy check
       options:
         - label: I removed credentials, serial numbers, and personal network identifiers.
           required: true

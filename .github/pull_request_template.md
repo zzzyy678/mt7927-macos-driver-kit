@@ -1,25 +1,16 @@
-## Summary
+## 概要 / Summary
 
-Describe the behavior changed and why.
+说明改动原因和影响。 Describe the reason and the behavior affected.
 
-## Validation
+## 验证 / Validation
 
-- [ ] `make verify`
-- [ ] Build completed with the documented SDK
-- [ ] Offline tests passed
-- [ ] Hardware test completed, if applicable
-
-Hardware and software:
+- [ ] 已运行 `make verify` / Ran `make verify`
+- [ ] 已记录适用的构建和实机结果 / Recorded applicable build and hardware results
+- [ ] 已清理现场日志和网络标识 / Redacted raw logs and network identifiers
 
 ```text
-Chip:
-PCI/USB IDs:
-macOS build:
-OpenCore version:
+Source commit / 源码提交:
+macOS build / 系统构建号:
+PCI/USB IDs / 设备标识:
+Executable UUID / 构件 UUID:
 ```
-
-## Privacy
-
-- [ ] Logs are sanitized
-- [ ] No credentials, serial numbers, personal hostnames, MAC addresses, or private IP addresses are included
-- [ ] License and attribution files remain intact

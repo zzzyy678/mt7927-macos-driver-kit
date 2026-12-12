@@ -1,0 +1,44 @@
+# Release Process
+
+[简体中文](RELEASE.md) · **English** · [Repository home](../README.en.md)
+
+## Current candidate
+
+**0.2.0-rc.1 · Source preview**. Source validation and local builds are available. Hardware qualification of the current binaries remains open. Earlier 6 GHz EHT160 results apply to the [original field binaries](FIELD-BASELINE-2026-12.md). [Bilingual release notes](releases/v0.2.0-rc.1.md)
+
+## Check the source and archive
+
+1. Keep `VERSION`, both changelogs, and the bilingual release notes on the same commit.
+2. Refresh the manifest, run offline validation, and complete the build. Set `BT_SDK_ROOT` to your local Bluetooth SDK.
+
+   ```sh
+   make manifest
+   make verify
+   BT_SDK_ROOT=/path/to/MacOSX26.5.sdk make build
+   ```
+
+3. Commit the preview changes, then run `make package` from a clean Git checkout. The archive is made from that commit and written to `dist/`.
+4. Check the archive checksum and unpack it into a new directory. GitHub CI validates both the checkout and the unpacked source.
+
+   ```sh
+   version=$(cat VERSION)
+   archive="mt7927-macos-driver-kit-$version.tar.gz"
+   (cd dist && shasum -a 256 -c "$archive.sha256")
+   review_dir=$(mktemp -d)
+   tar -xzf "dist/$archive" -C "$review_dir"
+   make -C "$review_dir/mt7927-macos-driver-kit-$version" verify
+   ```
+
+## Create a GitHub draft
+
+Tag the reviewed candidate commit after source and unpacked-archive validation passes. Pushing that specific tag triggers source validation, packaging, and creation of a GitHub Release draft. Versions with a prerelease suffix are marked as prereleases. A maintainer reviews the notes and attachments in the draft before choosing when to publish.
+
+```sh
+tag="v$(cat VERSION)"
+git tag -a "$tag" -m "MT7927 / MT6639 Driver Kit $tag"
+git push origin "refs/tags/$tag"
+```
+
+## Distribution contents
+
+The archive includes driver source, build tooling, documentation, notices, and the existing firmware chunks. Compiled kexts, EFI files, debug outputs, and raw field logs stay in the development environment. Review the hashes, [firmware provenance, and component terms](../NOTICE.md) before distributing the archive externally. Earlier commits contained lab network identifiers. Review repository history separately before changing visibility.

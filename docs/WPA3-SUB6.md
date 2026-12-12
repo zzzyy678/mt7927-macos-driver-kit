@@ -1,6 +1,8 @@
 # Sub-6 GHz WPA3 and Transition-Mode Acceptance
 
-## Build under test
+## Historical build under test
+
+These security-profile results apply to the pair below. The [December field report](FIELD-BASELINE-2026-12.md) covers a later pair.
 
 | Artifact | UUID | SHA-256 |
 |---|---|---|
@@ -37,7 +39,7 @@ The full restart produced boot `3B58B736-DA44-4069-AD4A-EB44792DE25F`. The drive
 
 The AP survey reported approximately -87 dBm noise on the occupied 6435 MHz channel. Most other 6 GHz survey channels reported approximately -92 dBm. Temporary moves to the cleaner channel 37 and channel 5 sub-blocks both reproduced SAE authentication timeouts, so the AP was restored to channel 97 and 160 MHz.
 
-Three rate-control approaches were tested and rejected:
+Four rate-control approaches were tested and rejected:
 
 | Approach | Observed result | Decision |
 |---|---|---|
@@ -46,7 +48,7 @@ Three rate-control approaches were tested and rejected:
 | SPE MCS11 rate hint | 532.480 Mbps upstream, AP remained at MCS9 | Failed. The firmware ignored the hint for sustained traffic. |
 | STA_REC_PHY RCPI reseed with station-table rebuild | 536.861 to 547.418 Mbps upstream | Failed. Signal evidence and rebuild returned higher than 0xdc did not increase sustained throughput. |
 
-The accepted `f424` / `CD9324EF` pair was restored after each rejected candidate. Final verification showed automatic WPA3-SAE association on channel 97, EHT160, two spatial streams, and an IPv4 address. The strict 600 Mbps bidirectional result remains unconfirmed at this AP location.
+The `91662D01` / `CD9324EF` pair was restored after each rejected candidate. Final verification showed automatic WPA3-SAE association on channel 97, EHT160, two spatial streams, and an IPv4 address. The strict 600 Mbps bidirectional result remains unconfirmed at this AP location.
 
 ## Related implementation
 
