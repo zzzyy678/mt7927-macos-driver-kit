@@ -9,19 +9,26 @@ MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64
 
 > **0.2.0-rc.1 · Source preview**
 >
-> The mainline source builds locally and runs offline tests. The shared source removes two site-specific diagnostics and produces new executable UUIDs and hashes. Hardware qualification of the shared binaries is pending. The table below records results from the original field binaries. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
+> The mainline source has passed local builds and offline tests. The public build removes two site-specific diagnostics and produces binaries with their own UUIDs and SHA-256 hashes. Hardware qualification is pending. “Historical hardware tests” refers to the specific builds used in those tests. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
 
-## Hardware observations
+## Capabilities and validation
 
-| Band | Observed link | Security |
+| Capability | Status | Implementation and evidence |
 | --- | --- | --- |
-| **2.4 GHz** | HE20, two spatial streams | WPA2-PSK |
-| **5 GHz** | EHT80, two spatial streams, auto-join after reboot | WPA3-SAE with PMF on a transition-mode AP |
-| **6 GHz** | EHT160, two spatial streams, confirmed by macOS and the AP | WPA3-SAE with PMF |
+| **2.4 GHz** | Historical hardware tests | HE20 with two spatial streams and WPA2-PSK. |
+| **5 GHz** | Historical hardware tests | EHT80 with two spatial streams and auto-join after reboot. A WPA2/WPA3 transition-mode AP negotiated SAE with PMF. |
+| **6 GHz** | Historical hardware tests | **Wi-Fi 7 EHT160 with two spatial streams**, confirmed by macOS and the AP, with WPA3-SAE and PMF. |
+| Channel widths and PHY modes | Implemented | Selection and fallback for 20, 40, 80, and 160 MHz, with link status for HT, VHT, HE, and EHT. Dedicated 40 MHz hardware validation is pending. |
+| WPA2, WPA3, and transition mode | Historical hardware tests | WPA3-SAE was tested on all three bands. Tests on 2.4 and 5 GHz also confirmed SAE and PMF on transition-mode networks. [2.4 / 5 GHz validation](docs/WPA3-SUB6.md) |
+| OWE and regulatory configuration | Implemented | Includes the Enhanced Open association path. `mtkcountry` takes a two-letter country or region code. |
+| Native macOS Wi-Fi | Implemented | The system Wi-Fi menu can scan for and select networks, and report association status and the active PHY mode. |
+| Bluetooth firmware loading and enumeration | Historical hardware tests | `MtkBt` loads the firmware and hands the USB interface back to macOS. MT6639 controller enumeration was verified. |
+| AWDL, AirDrop discovery, and Bluetooth RX | Experimental | AWDL interfaces and discovery have been observed on some devices. The Bluetooth RX candidate passes offline tests, with runtime transport still to be verified. |
+| 320 MHz, EHT puncturing, MLO, AirDrop file transfer, and Wi-Fi and Bluetooth sleep/wake recovery | Unimplemented | See the full capability matrix. |
 
-The warm 6 GHz LAN TCP retest measured **605.4 Mbps up and 633.9 Mbps down**. An earlier run with the same pair reached 572.7 / 429.7 Mbps, with a receive stall and a later association retry. Repeatable 600 Mbps in both directions, TX PHY under load, and delivery across a real channel-grant deadline remain open. Linux issue #112 is tracked separately. [Field report](docs/FIELD-BASELINE-2026-12.md)
+The warm 6 GHz LAN TCP retest measured **605.4 Mbps up and 633.9 Mbps down**. An earlier run with the same pair reached 572.7 / 429.7 Mbps and encountered a downlink receive stall. One switch from 5 GHz to 6 GHz also required a retry. Repeatable 600 Mbps in both directions, TX PHY under load, and sustained reception across channel-grant expiry remain open. [Field report](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
 
-Bluetooth field checks covered firmware loading and controller enumeration. Bluetooth RX, AWDL, and AirDrop discovery remain experimental. AirDrop file transfer, 320 MHz, MLO, and sleep/wake recovery are unavailable. [Full capability matrix](docs/CAPABILITIES.en.md)
+The upstream Linux MT7927 receive stall is tracked separately. [Linux issue #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 
 ## Build
 
@@ -41,6 +48,12 @@ BT_SDK_ROOT=/path/to/MacOSX26.5.sdk make build
 | Bluetooth firmware loader | [`bluetooth/mtbt-0.2.5-source`](bluetooth/mtbt-0.2.5-source) | `bluetooth/mtbt-0.2.5-source/out/MtkBt.kext` |
 
 Builds produce local files. Before loading the bundles, check the target macOS ABI, PCI/USB matching, OpenCore configuration, and offline recovery path. The Bluetooth experiment and standard loader share a bundle ID. Select one per configuration. [Installation and recovery](docs/INSTALL.en.md)
+
+## Upstream projects
+
+- **qqwqtzd’s MT7927 macOS port** was the hardware test baseline for early development. [Integration and porting notes](https://github.com/qqwqtzd/mt7927-hackintosh) · [Wi-Fi Core branch](https://github.com/qqwqtzd/WTLMtkWireless/tree/mt7927-port) · [Wi-Fi Native 0.4.15 source reference](https://github.com/qqwqtzd/WTLWifiMenu/commit/d23f0ddb7800bd43ef98132a5e68df4ed605dbc9) · [Bluetooth loader branch](https://github.com/qqwqtzd/WTLMtkBluetooth/tree/mt7927-port)
+- **WatchTheLight Labs** developed the underlying macOS driver components. [WTLWireless](https://github.com/watchthelight-labs/WTLWireless) · [WTLWifiMenu](https://github.com/watchthelight-labs/WTLWifiMenu) · [WTLMtkBluetooth](https://github.com/watchthelight-labs/WTLMtkBluetooth)
+- **Linux driver references** include the MediaTek Wi-Fi and Bluetooth drivers. See the project notices for additional sources and component terms. [mt76](https://github.com/torvalds/linux/tree/master/drivers/net/wireless/mediatek/mt76) · [btmtk](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c) · [Licenses and attribution](NOTICE.md)
 
 ## Documentation and feedback
 

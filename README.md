@@ -9,19 +9,26 @@
 
 > **0.2.0-rc.1 · 源码预览**
 >
-> 主线源码可在本地构建并运行离线测试。当前源码移除了两项绑定现场网络的诊断，生成的构件有新的 UUID 和哈希，仍待实机复验。下表记录的是原实测构件的结果。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
+> 主线源码已通过本地构建和离线测试。公开版移除了两项现场专用诊断，生成的构件有独立的 UUID 和 SHA-256，仍待实机复验。表中的「历史实测」对应当时验证过的具体构件。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
 
-## 实机记录
+## 能力与验证
 
-| 频段 | 已观察到的链路 | 安全模式 |
+| 能力 | 状态 | 实现与证据 |
 | --- | --- | --- |
-| **2.4 GHz** | HE20，双流 | WPA2-PSK |
-| **5 GHz** | EHT80，双流，重启后自动关联 | 混合模式 AP 上协商 WPA3-SAE，启用 PMF |
-| **6 GHz** | EHT160，双流，macOS 与 AP 两端核对 | WPA3-SAE，启用 PMF |
+| **2.4 GHz** | 历史实测 | HE20 双流，使用 WPA2-PSK。 |
+| **5 GHz** | 历史实测 | EHT80 双流，重启后自动关联。在 WPA2/WPA3 混合模式 AP 上选用 SAE 并启用 PMF。 |
+| **6 GHz** | 历史实测 | **Wi-Fi 7 EHT160 双流**，macOS 和 AP 两端均确认链路，使用 WPA3-SAE 和 PMF。 |
+| 信道带宽与 PHY | 已实现 | 支持 20、40、80、160 MHz 的选择和回退，以及 HT、VHT、HE 和 EHT 链路状态。40 MHz 单项实机验收待补。 |
+| WPA2、WPA3 与混合模式 | 历史实测 | WPA3-SAE 覆盖三个频段。2.4 和 5 GHz 另有混合模式下选用 SAE 和 PMF 的记录。[2.4 / 5 GHz 验证](docs/WPA3-SUB6.md) |
+| OWE 与国家或地区配置 | 已实现 | 支持 Enhanced Open 关联路径，`mtkcountry` 接受两字母国家或地区代码。 |
+| macOS 原生 Wi-Fi | 已实现 | 系统 Wi-Fi 菜单可扫描和选择网络，并显示关联状态与当前 PHY 模式。 |
+| 蓝牙固件加载与枚举 | 历史实测 | `MtkBt` 加载固件并将 USB 接口交还系统。已有 MT6639 枚举记录。 |
+| AWDL、AirDrop 发现与蓝牙 RX | 实验 | 有 AWDL 接口和部分设备发现记录。蓝牙 RX 候选已通过离线测试，运行时传输仍待验证。 |
+| 320 MHz、EHT 打孔、MLO、AirDrop 文件传输、Wi-Fi 和蓝牙睡眠唤醒恢复 | 未实现 | 详见完整能力表。 |
 
-6 GHz 暖态内网 TCP 测得 **605.4 Mbps 上行、633.9 Mbps 下行**。同版首轮为 572.7 / 429.7 Mbps，并有一次停收，后续一次选网需要重试。持续双向 600 Mbps、负载下 TX PHY 及跨实际信道授权到期仍待复验。Linux 上游 #112 单独跟踪。[完整实测记录](docs/FIELD-BASELINE-2026-12.md)
+6 GHz 暖态内网 TCP 测得 **605.4 Mbps 上行、633.9 Mbps 下行**。同版较早一轮为 572.7 / 429.7 Mbps，并出现下行停收。另有一次从 5 GHz 切换到 6 GHz 需重试。可重复的双向 600 Mbps、负载下 TX PHY 及跨信道授权到期的持续收包仍待验收。[完整实测记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
 
-蓝牙实测覆盖固件加载和控制器枚举。蓝牙 RX、AWDL 和 AirDrop 发现仍属实验，AirDrop 文件传输、320 MHz、MLO 和休眠唤醒恢复未提供。[完整能力表](docs/CAPABILITIES.md)
+Linux 上游的 MT7927 停收问题单独跟踪。[Linux 工单 #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 
 ## 构建
 
@@ -41,6 +48,12 @@ BT_SDK_ROOT=/path/to/MacOSX26.5.sdk make build
 | 蓝牙固件加载器 | [`bluetooth/mtbt-0.2.5-source`](bluetooth/mtbt-0.2.5-source) | `bluetooth/mtbt-0.2.5-source/out/MtkBt.kext` |
 
 构建过程只生成本地文件。安装前请核对目标 macOS ABI、PCI/USB 匹配、OpenCore 配置和离线回退路径。蓝牙实验构件与标准加载器共用 bundle ID，每次只选用一个。[安装与恢复](docs/INSTALL.md)
+
+## 上游项目
+
+- **qqwqtzd 的 MT7927 macOS 移植**是本项目早期开发的实机基线。[总装与移植记录](https://github.com/qqwqtzd/mt7927-hackintosh) · [Wi-Fi Core 分支](https://github.com/qqwqtzd/WTLMtkWireless/tree/mt7927-port) · [Wi-Fi Native 0.4.15 源码参考](https://github.com/qqwqtzd/WTLWifiMenu/commit/d23f0ddb7800bd43ef98132a5e68df4ed605dbc9) · [蓝牙加载器分支](https://github.com/qqwqtzd/WTLMtkBluetooth/tree/mt7927-port)
+- **WatchTheLight Labs** 开发了基础的 macOS 驱动组件。[WTLWireless](https://github.com/watchthelight-labs/WTLWireless) · [WTLWifiMenu](https://github.com/watchthelight-labs/WTLWifiMenu) · [WTLMtkBluetooth](https://github.com/watchthelight-labs/WTLMtkBluetooth)
+- **Linux 驱动参考**包括 MediaTek 无线和蓝牙驱动。其他代码来源与各组件许可见项目声明。[mt76](https://github.com/torvalds/linux/tree/master/drivers/net/wireless/mediatek/mt76) · [btmtk](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/btmtk.c) · [许可与归属](NOTICE.md)
 
 ## 文档与反馈
 
