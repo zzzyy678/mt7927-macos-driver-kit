@@ -92,6 +92,7 @@ clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
 
 printf 'Checking shell syntax\n'
 bash -n tools/build-all.sh
+bash -n tools/package-kexts.sh
 bash -n tools/package-release.sh
 bash -n tools/restore-vendor-blobs.sh
 bash -n tools/verify-source.sh

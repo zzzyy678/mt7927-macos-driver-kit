@@ -240,17 +240,14 @@ struct MtkRxRescan {
         if (phase != Scanning || seq != completedSeq) return;
         if (homeOnly) homeTerminal = matched || terminal;
         if (!matched) { phase = NoReceipt; return; }
-        progress(rx, peer);
-        if (fromBeaconLoss) {
-            // A sweep can deliver data on a dwell and lose it at SCAN_DONE.
-            // Start both delivery windows again at the matching return.
-            returnMs = now;
-            lastRx = rxAtReturn = rx;
-            lastPeer = peerAtReturn = peer;
-            proofWindows = 0;
-        }
+        // A sweep can deliver data on a dwell and lose it at SCAN_DONE.
+        // Start both delivery windows at the matching scan completion.
+        returnMs = now;
+        lastRx = rxAtReturn = rx;
+        lastPeer = peerAtReturn = peer;
+        proofWindows = 0;
         deadline = now + proofMs;
-        phase = proofWindows >= 2 ? Restored : Proving;
+        phase = Proving;
     }
 
     bool retryFull(const Owner &current, uint64_t now, uint32_t rx, uint64_t peer,
@@ -283,11 +280,15 @@ struct MtkRxRescan {
                  uint32_t beaconIntervalMs = 0) {
         if (!sameOwner) { phase = OwnerChanged; return; }
         if (!pending()) return;
-        progress(rx, peer);
-        const bool returnedBeacon = beaconMs > returnMs && beaconMs <= now &&
-            (!homeOnly || (beaconIntervalMs && now - beaconMs <= uint64_t(beaconIntervalMs) * 4));
-        if (phase == Proving && proofWindows >= 2 &&
-            (!fromBeaconLoss || returnedBeacon)) { phase = Restored; return; }
+        if (phase == Proving) {
+            progress(rx, peer);
+            const bool returnedBeacon = beaconMs > returnMs && beaconMs <= now &&
+                (!homeOnly || (beaconIntervalMs && now - beaconMs <= uint64_t(beaconIntervalMs) * 4));
+            if (proofWindows >= 2 && (!fromBeaconLoss || returnedBeacon)) {
+                phase = Restored;
+                return;
+            }
+        }
         if (now >= deadline) phase = phase == Scanning ? NoReceipt : NoRx;
     }
 

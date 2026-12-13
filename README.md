@@ -7,7 +7,9 @@
 
 适用于 **x86_64 macOS** 的 MediaTek MT7927 Wi-Fi 7 与 MT6639 / MT7925 蓝牙驱动源码。Wi-Fi 由底层 Core 和接入 macOS Wi-Fi 系统的 Native 组件组成。
 
-> **0.2.0-rc.1 · 源码预览**
+> **主线源码 · [预发布版 0.2.0-rc.1](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases/tag/v0.2.0-rc.1)**
+>
+> [主线新增改动](CHANGELOG.md#未发布--main)涉及扫描取消、收包恢复判定和蓝牙复位次数限制。
 >
 > 主线源码已通过本地构建和离线测试。公开版移除了两项现场专用诊断，生成的构件有独立的 UUID 和 SHA-256，仍待实机复验。表中的「历史实测」对应当时验证过的具体构件。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
 

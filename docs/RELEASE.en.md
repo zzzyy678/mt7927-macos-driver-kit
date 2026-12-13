@@ -31,7 +31,15 @@
 
 ## Publish the kext bundles
 
-Tag the reviewed candidate commit after source and unpacked-archive validation passes. The tag workflow checks the version and source. Build the release asset locally on macOS. Put `MtkWlan.kext`, `MtkWlanNative.kext`, and the standard `MtkBt.kext` in one ZIP, then record its SHA-256 in the prerelease notes. See [Build and install](INSTALL.en.md) for output paths and load order.
+Tag the reviewed candidate commit after source and unpacked-archive validation passes. The tag workflow checks the version and source. Build on macOS from a clean checkout of the same commit, then run `make package-kexts`. It writes one ZIP with `MtkWlan.kext`, `MtkWlanNative.kext`, and the standard `MtkBt.kext`, plus a local SHA-256 file in `dist/`. Licenses and notices live in each kext's `Contents/Resources`. Include those files before signing; packaging verifies the existing signature.
+
+```sh
+make package-kexts
+archive="mt7927-macos-driver-kit-$(cat VERSION)-kexts.zip"
+(cd dist && shasum -a 256 -c "$archive.sha256")
+```
+
+Set `KEXT_DIST_DIR` to a new output directory when repackaging the same version. Upload the kext ZIP as the sole release asset and record its SHA-256 in the notes. See [Build and install](INSTALL.en.md) for output paths and load order.
 
 ```sh
 tag="v$(cat VERSION)"

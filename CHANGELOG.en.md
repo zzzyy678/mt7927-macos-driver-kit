@@ -4,6 +4,13 @@
 
 All notable repository-level changes are recorded here. Component versions are listed separately because the Wi-Fi and Bluetooth trees have independent histories.
 
+## Unreleased · main
+
+- A 2.4 GHz connection now issues at most one cancellation per supplemental 6 GHz survey, even if the firmware reply is delayed.
+- RX recovery requires two increments of both delivery counters after the matching scan completion. Packets received during the sweep cannot establish recovery. Hardware validation of receive stalls remains open.
+- The standard Bluetooth loader shares a four-attempt reset limit across instances while the kext is loaded. Both pre-download resets and retries count.
+- Added `make package-kexts` to package the three bundles with their licenses and notices. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
+
 ## 0.2.0-rc.1 · Source preview
 
 - Added Chinese-first documentation and parallel English guides for build, compatibility, installation, testing, and release.

@@ -71,7 +71,6 @@
 #include <IOKit/usb/IOUSBHostDevice.h>
 #include <IOKit/usb/IOUSBHostPipe.h>
 #include <libkern/OSByteOrder.h>
-#include <libkern/OSAtomic.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <stdarg.h>
@@ -129,7 +128,18 @@ constexpr uint32_t kMaxResetsPerBoot = 4;       // the same, across every MtkBt 
 // Shared by all instances for the life of the kext (one boot). If a subsystem reset makes the chip drop off the
 // bus, it re-enumerates, a fresh MtkBt starts and would reset it again: a loop that kept the whole USB controller
 // busy on issue #1 (keyboard and mouse frozen 3-5 s, working 1 s, over and over). The per-boot budget ends that.
-static volatile SInt32 gResetsThisBoot = 0;
+static uint32_t gResetsThisBoot = 0;
+
+// Reserve a slot before the first reset write, with one shared limit across instances.
+static bool takeResetBudget() {
+    uint32_t used = __atomic_load_n(&gResetsThisBoot, __ATOMIC_RELAXED);
+    while (used < kMaxResetsPerBoot) {
+        if (__atomic_compare_exchange_n(&gResetsThisBoot, &used, used + 1, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            return true;
+    }
+    return false;
+}
 constexpr uint32_t kCmdBufSize = 512, kEvBufSize = 64, kIntrBufSize = 1024;
 
 inline uint32_t le32(const uint8_t *p) {
@@ -743,12 +753,19 @@ bool MtkBt::setup() {
     // before btmtk_setup_firmware. Best effort: if the reset fails we still try the download.
     if (chipSeen) {
         step("pre-reset");
-        bool pre = subsysReset();
-        setProperty("MtkBtPreReset", pre ? "done" : "failed");
-        say("pre-download subsys reset %s", pre ? "done" : "failed");
-        fieldResetDone = pre;
-        if (pre)
-            resyncEndpoints();
+        if (!takeResetBudget()) {
+            // Best effort stays best effort: with the boot budget spent, carry on to the download without the
+            // reset. fieldResetDone stays false, so fieldBoot() still reports no fresh session and does not probe.
+            setProperty("MtkBtPreReset", "skipped");
+            say("pre-download subsys reset skipped, %u resets already taken this boot", kMaxResetsPerBoot);
+        } else {
+            bool pre = subsysReset();
+            setProperty("MtkBtPreReset", pre ? "done" : "failed");
+            say("pre-download subsys reset %s", pre ? "done" : "failed");
+            fieldResetDone = pre;
+            if (pre)
+                resyncEndpoints();
+        }
     }
 
     // pass 1 is the normal download; passes 2 .. kMaxResets + 1 each follow a subsystem reset
@@ -787,7 +804,7 @@ bool MtkBt::setup() {
             fail("download still failing after %u subsys resets, giving up", kMaxResets);
             return false;
         }
-        if (OSIncrementAtomic(&gResetsThisBoot) >= (SInt32)kMaxResetsPerBoot) {
+        if (!takeResetBudget()) {
             setProperty("MtkBtWarmPath", "reset budget for this boot used up, giving up");
             fail("%u subsys resets already done this boot, not resetting again (power off fully to recover)",
                  kMaxResetsPerBoot);

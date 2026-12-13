@@ -2,12 +2,15 @@
 
 [简体中文](SOURCE-REPRODUCIBILITY.md) · **English** · [Repository home](../README.en.md)
 
-## Wi-Fi executable identities
+## Wi-Fi and Bluetooth executable identities
 
-| Component | Original field UUID | Current source UUID |
-| --- | --- | --- |
-| `MtkWlan` | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `E345C692-069F-333A-94F7-4538CECA6268` |
-| `MtkWlanNative` | `D0128619-0C6C-3396-BCA7-A28A950C597F` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` |
+Use the UUIDs to distinguish the field reference, the [RC1 ZIP](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases/tag/v0.2.0-rc.1) and the local mainline build. RC1 and main share the same Native binary. Keep Core and Native paired from the same build.
+
+| Component | Field reference UUID | RC1 UUID | main UUID |
+| --- | --- | --- | --- |
+| `MtkWlan` | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `E345C692-069F-333A-94F7-4538CECA6268` | `B1417014-6025-392C-9C99-97B947D0A5D5` |
+| `MtkWlanNative` | `D0128619-0C6C-3396-BCA7-A28A950C597F` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` |
+| `MtkBt` | `0732E279-B00F-3404-82FC-660DDDEA2D92` | `F759C336-BCDE-3086-8000-B2A76E106EBF` | `71A4B78D-13B6-3C54-8B10-9EE4A6C6FE30` |
 
 <details>
 <summary>Full SHA-256 checksums</summary>
@@ -16,8 +19,12 @@
 | --- | --- |
 | Original Core | `508949160ce260e61fd8149589d3df456a08fc15116a031b2edf12833a5f085a` |
 | Original Native | `3c8cf3ab3fb539dada5c545b4d03fb1d2fa700b49ca29591cb194fcd0a86f3cf` |
-| Current Core | `988244f5cb8e54c0b92e2fa3d2011d3456080a118fdf161b08f05f3a38668249` |
-| Current Native | `0c6ff9eec5c243d8f7394bff55b12657fd7e15b0b47099d906634b4ae0218176` |
+| RC1 Core | `988244f5cb8e54c0b92e2fa3d2011d3456080a118fdf161b08f05f3a38668249` |
+| RC1 / main Native | `0c6ff9eec5c243d8f7394bff55b12657fd7e15b0b47099d906634b4ae0218176` |
+| Field MtkBt | `0a0e0e0c2063e9e2d855739805ad9af517353e565974eaf9d42318ce0dc07aa2` |
+| RC1 MtkBt | `8509a83739796b3a74cadc07e09003ab72d5ca0c6c9500f8f4abad6770d0a18b` |
+| main Core | `385047193a6c72e84ede9cc7bcb7188011e2efeb5f2953e629251fd51d0c7e0a` |
+| main MtkBt | `ca2a305cfc017df13e2751f91103b44deebf0c3d93f6cb86dfcefd3285e70874` |
 
 </details>
 

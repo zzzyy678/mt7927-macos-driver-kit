@@ -7,7 +7,9 @@
 
 MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64 macOS**. The Wi-Fi driver pairs a hardware-facing Core with a Native component that connects it to the macOS Wi-Fi stack.
 
-> **0.2.0-rc.1 · Source preview**
+> **Mainline source · [Prerelease 0.2.0-rc.1](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases/tag/v0.2.0-rc.1)**
+>
+> The [changes since RC1](CHANGELOG.en.md#unreleased--main) cover scan cancellation, RX recovery checks and Bluetooth reset limits.
 >
 > The mainline source has passed local builds and offline tests. The public build removes two site-specific diagnostics and produces binaries with their own UUIDs and SHA-256 hashes. Hardware qualification is pending. “Historical hardware tests” refers to the specific builds used in those tests. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
 

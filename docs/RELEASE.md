@@ -31,7 +31,15 @@
 
 ## 发布 kext
 
-确认候选提交的源码与解包校验通过后，再创建对应标签。标签流水线核对版本与源码。GitHub Release 的附件由本地 macOS 构建生成。将 `MtkWlan.kext`、`MtkWlanNative.kext` 和标准版 `MtkBt.kext` 放进同一个 ZIP，然后在预发布说明中记录 ZIP 的 SHA-256。构件路径和加载顺序见[构建与安装](INSTALL.md)。
+确认候选提交的源码与解包校验通过后，再创建对应标签。标签流水线核对版本与源码。从同一提交的干净工作区在 macOS 上构建，然后执行 `make package-kexts`。它会把 `MtkWlan.kext`、`MtkWlanNative.kext` 和标准版 `MtkBt.kext` 打入同一个 ZIP，并在 `dist/` 生成本地 SHA-256 文件。许可证和声明位于各 kext 的 `Contents/Resources`。已签名的 kext 必须在签名前包含这些文件，打包时会验证原签名。
+
+```sh
+make package-kexts
+archive="mt7927-macos-driver-kit-$(cat VERSION)-kexts.zip"
+(cd dist && shasum -a 256 -c "$archive.sha256")
+```
+
+重新打包同一版本时，用 `KEXT_DIST_DIR` 指向新的输出目录。Release 仅上传 kext ZIP，在说明中记录其 SHA-256。构件路径和加载顺序见[构建与安装](INSTALL.md)。
 
 ```sh
 tag="v$(cat VERSION)"

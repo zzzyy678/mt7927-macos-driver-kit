@@ -14,14 +14,18 @@ struct MtkSixScan {
     uint32_t scans = 0, hits = 0, requestedDomain = 0;
     bool nativeFirst = false;
     struct TwoHome {
-        bool active = false;
+        bool active = false, cancelTried = false;
         uint64_t link = 0, survey = 0;
         uint32_t firmware = 0, attempt = 0, keyInstalls = 0;
         uint8_t channel = 0, bssid[6]{}, nextPsc = 0;
+
+        // Consume the attempt before sending the blocking firmware command.
+        bool takeCancel(bool due) {
+            if (!due || cancelTried) return false;
+            cancelTried = true;
+            return true;
+        }
     } twoHome;
-    static bool shouldCancelTwoHome(bool active, bool sameOwner, bool scanHot, bool currentRequest) {
-        return active && (!sameOwner || scanHot || !currentRequest);
-    }
     static bool completedTwoHome(bool sameOwner, int rc, unsigned planned, unsigned visited) {
         return sameOwner && !rc && planned && visited == planned;
     }

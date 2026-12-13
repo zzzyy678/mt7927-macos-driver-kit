@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: manifest verify build package clean
+.PHONY: manifest verify build package package-kexts clean
 
 manifest:
 	./tools/update-manifest.py
@@ -13,6 +13,9 @@ build:
 
 package:
 	./tools/package-release.sh
+
+package-kexts:
+	bash ./tools/package-kexts.sh
 
 clean:
 	rm -rf dist

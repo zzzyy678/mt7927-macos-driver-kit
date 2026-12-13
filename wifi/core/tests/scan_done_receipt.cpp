@@ -93,6 +93,18 @@ void returnFiveHome() {
     assert(!offset.matchesFiveHome(6, 6, 149, 155));
     assert(!wider.matchesFiveHome(6, 6, 149, 155));
 }
+
+// serviceSixScan() runs on every tick; the twoHome cancel is a blocking firmware
+// command, so a stale owner must not re-issue it on the next tick.
+void twoHomeCancelLatch() {
+    MtkSixScan::TwoHome survey;
+    assert(!survey.takeCancel(false));
+    assert(survey.takeCancel(true));
+    assert(!survey.takeCancel(true));
+    survey = {};
+    assert(survey.takeCancel(true));
+    assert(!survey.takeCancel(true));
+}
 #endif
 } // namespace
 
@@ -172,6 +184,7 @@ int main() {
     assert(survey.plan(smaller, 0, 0, selected) == 4 && !(selected & ~smaller));
 
     returnFiveHome();
+    twoHomeCancelLatch();
 #endif
     // The field event reports 11 completed channels after a 36-channel split
     // request. This is a valid completion when the state and sequence match.

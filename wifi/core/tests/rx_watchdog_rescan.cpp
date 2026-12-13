@@ -118,7 +118,10 @@ int main() {
     recovery.complete(41, 256200, true, 41646, 9037);
     assert(recovery.phase == MtkRxRescan::Proving);
     recovery.observe(256900, true, 42001, 9037);
+    assert(recovery.proofWindows == 0);
+    recovery.observe(257000, true, 42002, 9140);
     assert(recovery.proofWindows == 1);
+    assert(recovery.phase == MtkRxRescan::Proving);
     recovery.observe(257100, true, 42003, 9322);
     assert(recovery.proofWindows == 2);
     assert(recovery.phase == MtkRxRescan::Restored);
@@ -150,7 +153,9 @@ int main() {
     early.observe(243000, true, 41631, 9013);
     early.observe(244000, true, 41650, 9030);
     early.complete(40, 256200, true, 41650, 9030);
-    assert(early.phase == MtkRxRescan::Restored);
+    assert(early.phase == MtkRxRescan::Proving && early.proofWindows == 0);
+    early.observe(259200, true, 41650, 9030);
+    assert(early.phase == MtkRxRescan::NoRx);
     assert(!early.shouldReload(true, false, 41650, 9030));
 
     MtkRxRescan swapped;

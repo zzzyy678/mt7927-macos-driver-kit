@@ -2558,9 +2558,11 @@ bool MtkWlan::serviceSixScan() {
         const bool cancelMenuOrRetained = (menu || retained) && !sixScan.done && cancelAt &&
             (now >= cancelAt || !currentSixRequest() || !retainedCurrent ||
              (menu && (!sameSixScanHome() || disconnectPending || switchPending || deauthPending)));
-        const bool cancelTwoHome = !sixScan.done && MtkSixScan::shouldCancelTwoHome(
-            twoHome, sameTwoHomeSurvey(), scanCache.hot(now), currentSixRequest());
-        if (cancelMenuOrRetained || cancelTwoHome) {
+        const bool cancel = !sixScan.done && (twoHome
+            ? sixScan.twoHome.takeCancel(cancelMenuOrRetained || !sameTwoHomeSurvey() ||
+                                        scanCache.hot(now) || !currentSixRequest())
+            : cancelMenuOrRetained);
+        if (cancel) {
             // mt7925_mcu_cancel_hw_scan uses the low seven-bit sequence and UNI_SCAN_CANCEL tag 2.
             // After a failed/missing RESULT retain the scan until its own completion or baseline watchdog.
             if (cancelMenuOrRetained) cancelAt = 0;
