@@ -6,6 +6,7 @@ Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loade
 
 | Status | Meaning |
 |---|---|
+| Field combination tested | Mainline Core tested on December 15 with the field Native and Bluetooth loader |
 | Historical hardware evidence | A recorded earlier build exercised the stated behavior on development hardware |
 | Implemented | The shared source includes the path and hardware coverage is still incomplete |
 | Passed offline tests | Tests of the current source passed. Hardware validation is pending |
@@ -18,9 +19,9 @@ Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loade
 |---|---|---|
 | MT7927 PCIe initialization and firmware load | Historical hardware evidence | Device initialization and firmware loading were exercised on a macOS Tahoe x86_64 development system |
 | Infrastructure station mode | Historical hardware evidence | Scanning, authentication, association, rejoin and data transfer have been exercised. Field tests still saw some network-selection retries and receive stalls |
-| 2.4 GHz | Historical hardware evidence | The December rollback reference exercised WPA2-PSK and two streams at HE20. Earlier builds also have pure SAE and WPA2/WPA3 transition-mode records |
-| 5 GHz | Historical hardware evidence | The December rollback reference automatically associated at EHT80 with two streams. It selected WPA3-SAE with PMF on a transition-mode AP. Pure SAE and WPA2 were exercised in earlier tests |
-| 6 GHz | Field Core with field Native | Both endpoints confirmed two streams at EHT160 with WPA3-SAE and PMF. Core `C044BE23` measured 672.6 Mbps up and 881.6 Mbps down in the first 20-second tests. [Longer run and limitations](FIELD-2026-12-15.en.md) |
+| 2.4 GHz | Field combination tested | Two streams at HE20 with WPA2-PSK. Mainline Core received only 176/192 low-load probes. Earlier builds also have pure SAE and WPA2/WPA3 transition-mode records |
+| 5 GHz | Field combination tested | Mainline Core automatically associated at EHT80 with two streams. It selected WPA3-SAE with PMF on a transition-mode AP. Switching back to 5 GHz took about 24 s. Pure SAE and WPA2 were exercised in earlier tests |
+| 6 GHz | Field combination tested | Both endpoints confirmed two streams at EHT160 with WPA3-SAE and PMF. Core `C044BE23` measured 672.6 Mbps up and 881.6 Mbps down in the first 20-second tests. Download reached only 597.5 Mbps on one return. [Longer run and limitations](FIELD-2026-12-15.en.md) |
 | 20, 40, 80 and 160 MHz | Implemented | Width selection and fallback paths are present. Hardware records cover 20, 80 and 160 MHz. Individual 40 MHz validation is pending |
 | 2×2 MIMO | Historical hardware evidence | Recorded 5 GHz EHT80 and 6 GHz EHT160 links used two spatial streams |
 | HT, VHT and HE | Implemented | The source includes capability and rate paths for these modes. Historical results include HE20 and HE160 |
@@ -31,7 +32,7 @@ Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loade
 | WPA2/WPA3 transition mode | Historical hardware evidence | Earlier 2.4 and 5 GHz tests recorded the client selecting SAE with PMF. The December rollback reference was exercised again on 5 GHz |
 | OWE | Implemented | The source includes an Enhanced Open (Opportunistic Wireless Encryption) association path. Coverage across bands and AP profiles is pending |
 | Country or region selection | Implemented | `mtkcountry` accepts a two-letter country or region code. Use the channels and power permitted locally |
-| macOS Wi-Fi menu, scanning and link status | Implemented | Native provides the scan results and association state used by the system Wi-Fi menu through WCL/IO80211 |
+| macOS Wi-Fi menu, scanning and link status | Implemented | Native provides the scan results and association state used by the system Wi-Fi menu through WCL/IO80211. Wildcard scans on 2.4 GHz can omit 6 GHz results |
 | Per-antenna noise and MIMO diagnostic APIs | Not implemented | `getWIFI_NOISE_PER_ANT` and `getMIMO_STATUS` are unavailable. Use link records for spatial-stream data |
 | Complete channel-list enumeration | Not implemented | The restricted macOS channel-list interfaces are unavailable |
 | AP/hotspot, IBSS and Wi-Fi Direct | Not implemented | Hardware testing has covered infrastructure station mode |
@@ -55,7 +56,7 @@ Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loade
 
 | Capability | Status | Evidence and limitations |
 |---|---|---|
-| MT7925/MT6639 USB firmware loading | Historical hardware evidence | MtkBt downloads firmware, sends function-control commands and returns the USB interface to the macOS Bluetooth stack. Controller enumeration was checked after the December rollback |
+| MT7925/MT6639 USB firmware loading | Historical hardware evidence | MtkBt downloads firmware, sends function-control commands and returns the USB interface to the macOS Bluetooth stack. The field controller stayed on USB but briefly reported Bluetooth off and recovered on its own |
 | Basic pairing and audio | Historical hardware evidence | Earlier results depended on external components such as BlueToolFixup and platform configuration. December checks covered controller enumeration |
 | HCI command-order adapter | Passed offline tests | The repository includes deterministic command-order regression tests |
 | RX candidate | Experimental | Offline regressions ran successfully. Runtime USB transport integration is pending |

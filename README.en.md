@@ -17,18 +17,18 @@ MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64
 
 | Capability | Status | Implementation and evidence |
 | --- | --- | --- |
-| **2.4 GHz** | Historical hardware tests | HE20 with two spatial streams and WPA2-PSK. |
-| **5 GHz** | Historical hardware tests | EHT80 with two spatial streams and auto-join after reboot. A WPA2/WPA3 transition-mode AP negotiated SAE with PMF. |
-| **6 GHz** | Historical hardware tests | **Wi-Fi 7 EHT160 with two spatial streams**, confirmed by macOS and the AP, with WPA3-SAE and PMF. |
+| **2.4 GHz** | Field combination tested | HE20 with two spatial streams and WPA2-PSK. Low-load probes returned 176/192. |
+| **5 GHz** | Field combination tested | EHT80 with two spatial streams and auto-join after reboot. A WPA2/WPA3 transition-mode AP negotiated SAE with PMF. Returning from 2.4 GHz took about 24 s. |
+| **6 GHz** | Field combination tested | **Wi-Fi 7 EHT160 with two spatial streams**, confirmed by macOS and the AP, with WPA3-SAE and PMF. Three of four LAN tests reached 600 Mbps in each direction. |
 | Channel widths and PHY modes | Implemented | Selection and fallback for 20, 40, 80, and 160 MHz, with link status for HT, VHT, HE, and EHT. Dedicated 40 MHz hardware validation is pending. |
 | WPA2, WPA3, and transition mode | Historical hardware tests | WPA3-SAE was tested on all three bands. Tests on 2.4 and 5 GHz also confirmed SAE and PMF on transition-mode networks. [2.4 / 5 GHz validation](docs/WPA3-SUB6.md) |
 | OWE and regulatory configuration | Implemented | Includes the Enhanced Open association path. `mtkcountry` takes a two-letter country or region code. |
 | Native macOS Wi-Fi | Implemented | The system Wi-Fi menu can scan for and select networks, and report association status and the active PHY mode. |
-| Bluetooth firmware loading and enumeration | Historical hardware tests | `MtkBt` loads the firmware and hands the USB interface back to macOS. MT6639 controller enumeration was verified. |
+| Bluetooth firmware loading and enumeration | Historical hardware tests | `MtkBt` loads the firmware and hands the USB interface back to macOS. MT6639 controller enumeration was verified. Bluetooth briefly reported off and recovered during field testing. |
 | AWDL, AirDrop discovery, and Bluetooth RX | Experimental | AWDL interfaces and discovery have been observed on some devices. The Bluetooth RX candidate passes offline tests, with runtime transport still to be verified. |
 | 320 MHz, EHT puncturing, MLO, AirDrop file transfer, and Wi-Fi and Bluetooth sleep/wake recovery | Unimplemented | See the full capability matrix. |
 
-**6 GHz EHT160 · First LAN test** with Core `C044BE23` and the field Native measured **672.6 Mbps up and 881.6 Mbps down** over 20 seconds per direction. Band switching and sustained reception remain under review. [Field retest and limits](docs/FIELD-2026-12-15.en.md) · [Earlier results](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
+**6 GHz EHT160 · First LAN test** with Core `C044BE23` and the field Native measured **672.6 Mbps up and 881.6 Mbps down** over 20 seconds per direction. Download fell to 597.5 Mbps after one switch. On that association, a 90-second download averaged 615.7 Mbps with sustained reception after a home-channel visit. The retest reached 622.3/616.6 Mbps. Loss on 2.4 GHz, slow switches and missing scan results remain open. [Field retest and limits](docs/FIELD-2026-12-15.en.md) · [Earlier results](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
 
 The upstream Linux MT7927 receive stall is tracked separately. [Linux issue #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 

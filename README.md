@@ -17,18 +17,18 @@
 
 | 能力 | 状态 | 实现与证据 |
 | --- | --- | --- |
-| **2.4 GHz** | 历史实测 | HE20 双流，使用 WPA2-PSK。 |
-| **5 GHz** | 历史实测 | EHT80 双流，重启后自动关联。在 WPA2/WPA3 混合模式 AP 上选用 SAE 并启用 PMF。 |
-| **6 GHz** | 历史实测 | **Wi-Fi 7 EHT160 双流**，macOS 和 AP 两端均确认链路，使用 WPA3-SAE 和 PMF。 |
+| **2.4 GHz** | 现场组合实测 | HE20 双流，使用 WPA2-PSK。低负载探测收到 176/192。 |
+| **5 GHz** | 现场组合实测 | EHT80 双流，重启后自动关联。在 WPA2/WPA3 混合模式 AP 上选用 SAE 并启用 PMF。从 2.4 GHz 切回约需 24 秒。 |
+| **6 GHz** | 现场组合实测 | **Wi-Fi 7 EHT160 双流**，macOS 和 AP 两端均确认链路，使用 WPA3-SAE 和 PMF。四次内网测试中有三次双向均达到 600 Mbps。 |
 | 信道带宽与 PHY | 已实现 | 支持 20、40、80、160 MHz 的选择和回退，以及 HT、VHT、HE 和 EHT 链路状态。40 MHz 单项实机验收待补。 |
 | WPA2、WPA3 与混合模式 | 历史实测 | WPA3-SAE 覆盖三个频段。2.4 和 5 GHz 另有混合模式下选用 SAE 和 PMF 的记录。[2.4 / 5 GHz 验证](docs/WPA3-SUB6.md) |
 | OWE 与国家或地区配置 | 已实现 | 支持 Enhanced Open 关联路径，`mtkcountry` 接受两字母国家或地区代码。 |
 | macOS 原生 Wi-Fi | 已实现 | 系统 Wi-Fi 菜单可扫描和选择网络，并显示关联状态与当前 PHY 模式。 |
-| 蓝牙固件加载与枚举 | 历史实测 | `MtkBt` 加载固件并将 USB 接口交还系统。已有 MT6639 枚举记录。 |
+| 蓝牙固件加载与枚举 | 历史实测 | `MtkBt` 加载固件并将 USB 接口交还系统。已有 MT6639 枚举记录。本次复验曾短暂报告关闭，随后自行恢复。 |
 | AWDL、AirDrop 发现与蓝牙 RX | 实验 | 有 AWDL 接口和部分设备发现记录。蓝牙 RX 候选已通过离线测试，运行时传输仍待验证。 |
 | 320 MHz、EHT 打孔、MLO、AirDrop 文件传输、Wi-Fi 和蓝牙睡眠唤醒恢复 | 未实现 | 详见完整能力表。 |
 
-**6 GHz EHT160 内网首测**使用 Core `C044BE23` 和现场 Native，每方向 20 秒，**上行 672.6 Mbps、下行 881.6 Mbps**。切换耗时与持续收包仍待验证。[实机复验与限制](docs/FIELD-2026-12-15.md) · [历史记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
+**6 GHz EHT160 内网首测**使用 Core `C044BE23` 和现场 Native，每方向 20 秒，**上行 672.6 Mbps、下行 881.6 Mbps**。一次切回后下行仅 597.5 Mbps。同一关联下 90 秒下行平均 615.7 Mbps，回访工作信道后持续收包，双向复测 622.3／616.6 Mbps。2.4 GHz 丢包、切换延迟和扫描遗漏仍待修复。[实机复验与限制](docs/FIELD-2026-12-15.md) · [历史记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
 
 Linux 上游的 MT7927 停收问题单独跟踪。[Linux 工单 #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 

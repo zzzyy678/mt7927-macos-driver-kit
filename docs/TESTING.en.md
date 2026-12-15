@@ -38,6 +38,7 @@ Record the source commit, Xcode and SDK versions, and each executable's UUID and
 3. Derive the original grant boundary from firmware observation time plus duration. Start a 90-second downlink about 25 seconds before that boundary. Keep the earliest grant, the renewal timestamp, and the replacement token. Check the full run even when the renewal itself succeeds.
 4. Reconcile receiver intervals, interface bytes, driver RX and AP TX. Record full seconds with zero delivery, missing probes on both interfaces and sensor gaps. Reject mixed associations or reloads. A good average cannot clear a zero-throughput interval.
 5. For a recovery, distinguish the short visit from the fallback sweep by sequence. Match completion and return to the correct owner. Require two independent advances after completion, a fresh beacon for beacon loss and continued real delivery. An uneventful run leaves recovery unexercised.
+6. Keep continuous cooling records throughout the countdown. Check the preceding 30 seconds again before each transfer. If readings are missing or abnormal, stop the load and mark the affected run incomplete. Keep separate verdicts for throughput, reception across the grant boundary and recovery after a stall.
 
 [December 15 results](FIELD-2026-12-15.en.md) · [Historical baseline](FIELD-BASELINE-2026-12.md) · [Privacy guidance](PRIVACY.md)
 

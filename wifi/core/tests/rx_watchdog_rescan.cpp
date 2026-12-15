@@ -87,6 +87,38 @@ int main() {
     assert(home.retryFull(owner, 13200, 201, 81, 11180, 100));
     assert(!home.homeOnly && home.pending());
 
+    // December 15, C044BE23. The passive visit ended at 2118144 ms.
+    // The proof clock started on return (2121236 - proofMs), 92 ms later.
+    // RX observations and beacon times are from the trace. Peer counts
+    // and the counters at return are synthetic, not MAIN ring releases.
+    {
+        auto beforeVisit = owner;
+        beforeVisit.grant = beforeVisit.token = 206;
+        auto afterVisit = beforeVisit;
+        afterVisit.grant = afterVisit.token = 207;
+        MtkRxRescan visit;
+        visit.begin(beforeVisit, nullptr, 2117947, 12167403, 100, true, true);
+        visit.seq = 82;
+        assert(visit.returnedTo(afterVisit));
+        visit.complete(82, 2118236, true, 12167500, 120, true);
+        assert(visit.deadline == 2121236);
+        visit.observe(2118627, true, 12189548, 200, 2118597, 103);
+        assert(visit.phase == MtkRxRescan::Proving && visit.proofWindows == 1);
+        auto stalledPeer = visit;
+        stalledPeer.observe(2119630, true, 12245354, 200, 2119622, 103);
+        assert(stalledPeer.phase == MtkRxRescan::Proving && stalledPeer.proofWindows == 1);
+        auto staleBeacon = visit;
+        staleBeacon.observe(2119630, true, 12245354, 300, 2118597, 103);
+        assert(staleBeacon.phase == MtkRxRescan::Proving);
+        visit.observe(2119630, true, 12245354, 300, 2119622, 103);
+        assert(visit.phase == MtkRxRescan::Restored && visit.proofWindows == 2);
+        assert(!visit.retryFull(afterVisit, 2120633, 12301942, 400, 2120442, 103));
+        visit.deferred = false;
+        assert(!visit.recentHome(beforeVisit, 2120633));
+        assert(visit.recentHome(afterVisit, 2128236));
+        assert(!visit.recentHome(afterVisit, 2128237));
+    }
+
     // Reproduce the two-stage recovery. Timings and RX deltas follow the
     // field trace. Peer counters are synthetic, the firmware sequence wraps.
     MtkRxRescan revisit;
