@@ -31,7 +31,15 @@ Record the source commit, Xcode and SDK versions, and each executable's UUID and
 | Data transfer | Bind the test interface and measure uplink and downlink separately on the LAN. Record duration, throughput, loss, link rate and whether a receive stall crosses channel grant expiry. |
 | Bluetooth | USB enumeration, loader identity, controller state, and any pairing or transfer actually tested. |
 
-Hardware validation of the current shared build is pending. The [field report](FIELD-BASELINE-2026-12.md) records historical observations and open checks. Follow the [privacy guidance](PRIVACY.md) when submitting reports.
+### 6 GHz receive continuity
+
+1. Pin the loaded Core and Native identities, the join counter, firmware generation, and AP station association time. Keep Ethernet as a separate control. Verify the active 160 MHz link with two spatial streams at both endpoints before loading it.
+2. Bind four TCP streams to Wi-Fi. Measure uplink and downlink separately for 20 seconds each. Compare the client's TX rate against AP RX in the same samples. List the traffic direction for every peak.
+3. Derive the original grant boundary from firmware observation time plus duration. Start a 90-second downlink about 25 seconds before that boundary. Keep the earliest grant, the renewal timestamp, and the replacement token. Check the full run even when the renewal itself succeeds.
+4. Reconcile receiver intervals, interface bytes, driver RX and AP TX. Record full seconds with zero delivery, missing probes on both interfaces and sensor gaps. Reject mixed associations or reloads. A good average cannot clear a zero-throughput interval.
+5. For a recovery, distinguish the short visit from the fallback sweep by sequence. Match completion and return to the correct owner. Require two independent advances after completion, a fresh beacon for beacon loss and continued real delivery. An uneventful run leaves recovery unexercised.
+
+[December 15 results](FIELD-2026-12-15.en.md) · [Historical baseline](FIELD-BASELINE-2026-12.md) · [Privacy guidance](PRIVACY.md)
 
 ## Release archive check
 

@@ -186,6 +186,14 @@ struct MtkRxRescan {
     uint64_t started = 0, deadline = 0, peerBefore = 0, lastPeer = 0;
     uint64_t returnMs = 0, peerAtReturn = 0;
     uint32_t rxAtReturn = 0;
+
+    // Observe the short-lived burst between one-second watchdog ticks.
+    // This clock can only request a fallback. It never credits recovery.
+    struct ReturnBurst {
+        uint64_t sampled = 0, changed = 0, peer = 0;
+        uint32_t rx = 0;
+        unsigned advances = 0;
+    } burst{};
     uint32_t rxBefore = 0, lastRx = 0, attempts = 0;
     uint8_t seq = 0, proofWindows = 0;
     Phase phase = Idle;
@@ -243,6 +251,7 @@ struct MtkRxRescan {
         // A sweep can deliver data on a dwell and lose it at SCAN_DONE.
         // Start both delivery windows at the matching scan completion.
         returnMs = now;
+        burst = {};
         lastRx = rxAtReturn = rx;
         lastPeer = peerAtReturn = peer;
         proofWindows = 0;
@@ -250,10 +259,56 @@ struct MtkRxRescan {
         phase = Proving;
     }
 
+    bool watchReturn(uint64_t now, uint32_t rx, uint64_t peer, uint64_t beaconMs, uint32_t intervalMs) {
+        if (!deferred || !homeOnly || !homeTerminal || phase != Proving || !fromBeaconLoss ||
+            fromMainWatchdog || !returnMs || now <= returnMs || now >= deadline) return false;
+        auto &b = burst;
+        if (!b.sampled || now <= b.sampled || now - b.sampled > 350 || peer < b.peer) {
+            b = {now, now, peer, rx, 0};
+            return false;
+        }
+        b.sampled = now;
+        if (rx != b.rx || peer != b.peer) {
+            if (rx != b.rx && peer > b.peer && b.advances < 2) ++b.advances;
+            b.rx = rx;
+            b.peer = peer;
+            b.changed = now;
+        }
+        return burstRelapsed(now, rx, peer, beaconMs, intervalMs);
+    }
+
+    bool burstRelapsed(uint64_t now, uint32_t rx, uint64_t peer,
+                       uint64_t beaconMs, uint32_t intervalMs) const {
+        return deferred && homeOnly && homeTerminal && fromBeaconLoss && !fromMainWatchdog &&
+               phase == Proving && returnMs && now > returnMs && now < deadline &&
+               burst.sampled == now && burst.advances >= 2 && now >= burst.changed &&
+               now - burst.changed >= 400 && rx == burst.rx && peer == burst.peer &&
+               uint32_t(rx - rxAtReturn) >= 512 && peer >= peerAtReturn && peer - peerAtReturn >= 512 &&
+               intervalMs && intervalMs <= 154 && beaconMs > returnMs && beaconMs < now &&
+               now - beaconMs >= uint64_t(intervalMs) * 5;
+    }
+
+    // A verified home visit can deliver a burst and then go silent again.
+    // Evaluate before observe() updates the previous one-second sample.
+    // Only expedite the existing fallback after two post-return advances,
+    // a full quiet sample and a second loss of the returned beacon cadence.
+    bool homeRelapsed(uint64_t now, uint32_t rx, uint64_t peer,
+                      uint64_t beaconMs, uint32_t intervalMs) const {
+        return deferred && fromBeaconLoss && !fromMainWatchdog && homeOnly && homeTerminal &&
+               phase == Proving && proofWindows >= 2 && returnMs && now > returnMs &&
+               now - returnMs >= 1500 && now < deadline &&
+               rx == lastRx && peer == lastPeer && uint32_t(rx - rxAtReturn) >= 512 &&
+               peer >= peerAtReturn && peer - peerAtReturn >= 512 &&
+               intervalMs && intervalMs <= 154 && beaconMs > returnMs && beaconMs < now &&
+               now - beaconMs >= uint64_t(intervalMs) * 6 && now - beaconMs >= 750;
+    }
+
     bool retryFull(const Owner &current, uint64_t now, uint32_t rx, uint64_t peer,
                    uint64_t beaconMs, uint32_t beaconIntervalMs) {
         if (!deferred || !homeOnly || !homeTerminal || !(owner == current) ||
-            (phase != NoRx && phase != NoReceipt)) return false;
+            (phase != NoRx && phase != NoReceipt &&
+             !homeRelapsed(now, rx, peer, beaconMs, beaconIntervalMs) &&
+             !burstRelapsed(now, rx, peer, beaconMs, beaconIntervalMs))) return false;
         const uint64_t proofStart = returnMs ? returnMs : started;
         const bool gotData = returnMs ? rx != rxAtReturn && peer > peerAtReturn : delivered(rx, peer);
         if (gotData && beaconMs > proofStart && beaconMs <= now &&

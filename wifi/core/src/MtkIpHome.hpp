@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 enum class MtkIpHomeStage : uint8_t {
-    Idle, Armed, Source, Payload, WaitScan, WaitRadio, Ready, StaleGrant, IneligibleLink, Released
+    Idle, Armed, Source, Payload, WaitScan, WaitRadio, Ready, StaleGrant, IneligibleLink, Released, SaeVisit
 };
 
 static inline const char *mtkIpHomeStageName(MtkIpHomeStage stage) {
@@ -19,6 +19,7 @@ static inline const char *mtkIpHomeStageName(MtkIpHomeStage stage) {
     case MtkIpHomeStage::StaleGrant: return "stale-grant";
     case MtkIpHomeStage::IneligibleLink: return "ineligible-link";
     case MtkIpHomeStage::Released: return "released";
+    case MtkIpHomeStage::SaeVisit: return "sae-primary-visit";
     }
     return "unknown";
 }

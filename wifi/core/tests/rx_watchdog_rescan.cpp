@@ -87,6 +87,50 @@ int main() {
     assert(home.retryFull(owner, 13200, 201, 81, 11180, 100));
     assert(!home.homeOnly && home.pending());
 
+    // Reproduce the two-stage recovery. Timings and RX deltas follow the
+    // field trace. Peer counters are synthetic, the firmware sequence wraps.
+    MtkRxRescan revisit;
+    revisit.begin(owner, nullptr, 1000, 90, 10, true, true);
+    revisit.seq = 255;
+    assert(revisit.returnedTo(regranted));
+    revisit.complete(255, 1288, true, 100, 20, true);
+    revisit.observe(1391, true, 500, 220, 1298, 103);
+    assert(!revisit.homeRelapsed(3391, 500, 220, 1298, 103));
+    revisit.observe(2643, true, 19560, 1100, 1916, 103);
+    assert(revisit.phase == MtkRxRescan::Proving && revisit.proofWindows == 2);
+    assert(!revisit.homeRelapsed(2644, 19560, 1100, 1916, 103));
+    assert(!revisit.homeRelapsed(3646, 19561, 1100, 1916, 103));
+    assert(!revisit.homeRelapsed(3646, 19560, 1101, 1916, 103));
+    for (auto beacon : {0, 1288, 3490, 3647})
+        assert(!revisit.homeRelapsed(3646, 19560, 1100, beacon, 103));
+    for (auto interval : {0, 155})
+        assert(!revisit.homeRelapsed(3646, 19560, 1100, 1916, interval));
+    assert(!revisit.homeRelapsed(4288, 19560, 1100, 1916, 103));
+    auto smallBurst = revisit;
+    smallBurst.peerAtReturn = 589;
+    assert(!smallBurst.homeRelapsed(3646, 19560, 1100, 1916, 103));
+    auto blocked = revisit;
+    assert(blocked.homeRelapsed(3646, 19560, 1100, 1916, 103));
+    blocked.observe(3646, true, 19560, 1100, 1916, 103);
+    assert(!blocked.retryFull(owner, 3646, 19560, 1100, 1916, 103));
+    assert(blocked.pending() && blocked.deadline == 4288);
+    blocked.observe(3800, true, 19561, 1101, 3760, 103);
+    assert(blocked.phase == MtkRxRescan::Restored);
+    assert(revisit.homeRelapsed(3646, 19560, 1100, 1916, 103));
+    revisit.observe(3646, true, 19560, 1100, 1916, 103);
+    assert(revisit.retryFull(regranted, 3646, 19560, 1100, 1916, 103));
+    assert(!revisit.homeOnly && revisit.attempts == 1 && !revisit.fromMainWatchdog);
+    assert(!revisit.retryFull(regranted, 3647, 19560, 1100, 1916, 103));
+    revisit.seq = 0;
+    revisit.complete(255, 3650, true, 19561, 1101);
+    assert(revisit.phase == MtkRxRescan::Scanning);
+    revisit.complete(0, 16862, true, 59000, 51000);
+    assert(revisit.proofWindows == 0 && revisit.phase == MtkRxRescan::Proving);
+    revisit.observe(16900, true, 59001, 51001, 16890, 103);
+    assert(revisit.phase == MtkRxRescan::Proving);
+    revisit.observe(17900, true, 59002, 51002, 17890, 103);
+    assert(revisit.phase == MtkRxRescan::Restored);
+
     // The SAE slot index is still set on the authorized station. An old M4
     // must not deny a scan, while a newly queued frame still gets airtime.
     assert(!MtkRxRescan::recentKeyTx(7, 300000, 324389));

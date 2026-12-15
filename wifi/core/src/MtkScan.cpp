@@ -1851,9 +1851,26 @@ int MtkWlan::opNamedScanSubmit(void *core, const mtk_named_scan_request *request
 
 void MtkWlan::opNamedScanAbandon(void *core, uint64_t ticket) {
     auto *s = static_cast<MtkWlan *>(core);
-    if (!s || !s->workLoop || !s->workLoop->inGate()) return;
+    if (!s || !s->workLoop || !s->workLoop->inGate() || !ticket) return;
+    // The independent reject ticket has no shared state to clean up.
+    if (s->scanCache.subsetRejectTicket == ticket) {
+        s->scanCache.subsetRejectTicket = 0;
+        return;
+    }
     auto &partial = s->scanCache.partial;
-    if (!ticket || partial.ticket != ticket || partial.result) return;
+    if (partial.ticket != ticket || partial.result) return;
+    if (partial.queuedSubset) {
+        if (partial.queued) {
+            s->failQueuedSubset("cancelled");
+        } else {
+            // An already started short scan must finish its existing bounded
+            // home return, but its Native-visible terminal is the
+            // abandonment; finishPartialScan() keeps this -1 (never success).
+            partial.result = -1;
+            partial.queuedBehindScanAt = 0;
+        }
+        return;
+    }
     if (partial.queued && partial.waitingForFiveKeyTx) {
         partial.queued = partial.waitingForFiveKeyTx = false;
         partial.queuedBehindScanAt = 0;
@@ -1871,6 +1888,120 @@ bool MtkWlan::smallScanOnSix(uint64_t now) const {
     return !rxRescanOwnerBlock(now) && sixRadioReady() && !homeRenew.waiting() && !rxRescan.deferred &&
            joinParkGrant.deadline - now >= 25000 && beacon && beacon <= now && now - beacon < 1000 &&
            !scanCache.hot(now) && !scanCache.looking && !sixScan.nativeFirst && !sixScan.menu.grant;
+}
+
+// Fill the live traffic/ownership terms shared by the wait reason and the
+// blocker classification. scopeCurrent/grantCurrent are per-ticket and stay
+// with the caller.
+void MtkWlan::subsetFillReasons(MtkPartialSubset::Reasons &r, uint64_t now) const {
+    r.countryPending = countryPending;
+    r.reload = reloadInProgress || fwDead;
+    r.switching = switchPending || deauthPending || disconnectPending;
+    r.associated = connectedSixScan();
+    r.rxRescanBlocked = rxRescanOwnerBlock(now) != nullptr || rxRescan.deferred;
+    r.homeRenew = homeRenew.waiting();
+    r.radioReady = sixRadioReady();
+    r.awdl = !(ticks >= awdlRadioUntil) || awdlRocHeld || awdlRocGranted || awdlPmAsleep;
+    r.recoveryOwner = scanCache.rxRecovery || scanCache.activeForce ||
+                      scanCache.forced != scanCache.forceAssigned;
+    r.busyOwner = scanRunning || scanCache.looking || sixScan.active || sixScan.pending ||
+                  sixScan.nativeFirst || sixScan.menu.grant;
+    r.hot = scanCache.hot(now);
+    const uint64_t beacon = __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
+    r.beaconFresh = beacon && beacon <= now && now - beacon < 1000;
+    r.grantRoom = joinParkGrant.deadline > now && joinParkGrant.deadline - now >= 25000;
+}
+
+// Reason of an already queued ticket (scope/grant ownership included).
+const char *MtkWlan::subsetWaitReason(uint64_t now) const {
+    const auto &partial = scanCache.partial;
+    MtkPartialSubset::Reasons r;
+    r.scopeCurrent = partial.scope == scanScope();
+    r.grantCurrent = partial.retainedGrant == joinParkGrant.epoch;
+    subsetFillReasons(r, now);
+    return MtkPartialSubset::reason(r);
+}
+
+// Reason for a request that would own the current scope/grant.
+const char *MtkWlan::subsetAdmissionReason(uint64_t now) const {
+    MtkPartialSubset::Reasons r;
+    subsetFillReasons(r, now);
+    return MtkPartialSubset::reason(r);
+}
+
+// Blocker class of a queued ticket (owned=true) or of a new admission
+// (owned=false, which would own the current scope/grant).
+MtkPartialSubset::Blocker MtkWlan::subsetWaitBlocker(bool owned, uint64_t now) const {
+    MtkPartialSubset::Reasons r;
+    if (owned) {
+        r.scopeCurrent = scanCache.partial.scope == scanScope();
+        r.grantCurrent = scanCache.partial.retainedGrant == joinParkGrant.epoch;
+    }
+    subsetFillReasons(r, now);
+    return MtkPartialSubset::classify(r);
+}
+
+// The only new observable: line formatter so a rejected ticket (which owns no
+// shared partial slot) can publish without reading another owner's state.
+void MtkWlan::publishPartialSubsetLine(uint64_t ticket, const char *state, const char *reason,
+                                       unsigned two, uint64_t since) {
+    const uint64_t now = ioNowMs();
+    const uint64_t beacon = __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
+    const uint64_t beaconAge = beacon && beacon <= now ? now - beacon : 0xffffffffull;
+    char detail[192];
+    snprintf(detail, sizeof(detail),
+             "ticket %llu state %s reason %s wait_ms %llu limit_ms %llu hot %u beacon_age_ms %llu grant_ms %llu two %u",
+             ticket, state ? state : "queued", reason ? reason : "none",
+             (unsigned long long)(since && now >= since ? now - since : 0),
+             (unsigned long long)MtkPartialSubset::waitMs, unsigned(scanCache.hot(now)),
+             (unsigned long long)beaconAge,
+             (unsigned long long)(joinParkGrant.deadline > now ? joinParkGrant.deadline - now : 0), two);
+    setProperty("MtkPartialScanWait", detail);
+}
+
+// Publish the queued/ready/running/terminal state of the shared-slot subset;
+// the waiting state is sampled at most once per second so a 15 s wait cannot
+// flood the registry.
+void MtkWlan::publishPartialSubset(const char *state, const char *reason) {
+    auto &partial = scanCache.partial;
+    const uint64_t now = ioNowMs();
+    const bool periodic = state && (!strcmp(state, "queued") || !strcmp(state, "ready"));
+    if (periodic && partial.subsetPublishedAt && now >= partial.subsetPublishedAt &&
+        now - partial.subsetPublishedAt < 1000) return;
+    partial.subsetPublishedAt = now;
+    if (!reason) reason = subsetWaitReason(now);
+    unsigned two = 0;
+    MtkPartialSubset::setOnlyTwo(&partial.set, &two);
+    publishPartialSubsetLine(partial.ticket, state, reason, two, partial.subsetSince);
+}
+
+// Normal failure terminal for a queued subset: the ticket answers -1 (a
+// failure for that original request), no scan is started and no coverage is
+// faked. The ordinary scan stays wanted only for a different owner, so a
+// failed subset can never fall through to the full-domain sweep.
+void MtkWlan::failQueuedSubset(const char *state) {
+    auto &partial = scanCache.partial;
+    if (!partial.queuedSubset) return;
+    publishPartialSubset(state, nullptr);
+    partial.result = -1;
+    partial.queued = false;
+    partial.queuedBehindScanAt = 0;
+    partial.waitingForFiveKeyTx = false;
+    partial.queuedSubset = false;
+    if (!MtkPartialSubset::sweepStillWanted(scanCache.waiting != 0,
+            scanCache.forced != scanCache.forceAssigned, userScanPending))
+        scanWanted = false;
+}
+
+// A waiting short legacy subset never owns the radio against RX recovery or a home
+// renewal. End its ticket with the normal failure before the recovery reuses
+// the shared partial slot (scanStart(true) wipes it) or the grant epoch
+// changes; the subset then answers -1 for its serial and starts no scan.
+bool MtkWlan::endQueuedSubsetForRecovery() {
+    auto &partial = scanCache.partial;
+    if (!partial.queuedSubset || !partial.queued || partial.active) return false;
+    failQueuedSubset("cancelled");
+    return true;
 }
 
 bool MtkWlan::twoHomeForSixGroup() const {
@@ -1940,10 +2071,13 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
         grant.rfBand == MTK_RF_5G && grant.sameTarget(s->joinRocTok, s->tgtCh, s->tgtBssid) &&
         (grant.pending || grant.granted) && grant.deadline >= now + 10000;
     const bool fiveHeld = fiveLink && fiveGrant;
-    // A just-authorized 5 GHz link can have one recent EAPOL TX. Retain an
-    // exact RF2 request until the normal admission checks pass on a new beacon.
-    const bool waitFiveKeyTx = fiveGrant && !fiveLink && s->fiveHomeForPartialScan(true) &&
-        !named && !sixGroup && mode == MtkLegacyScanMode::Active &&
+    // A just-authorized 5 GHz link can have one recent EAPOL TX. A short
+    // passive RF2 follow-up has the same 1200 ms bound as the active one.
+    // Key readiness, the actual beacon, domain and RF2 plan are revalidated
+    // before issuing any command. Native still verifies the RNR source.
+    const bool fiveKeyWindow = fiveGrant && !fiveLink && s->fiveHomeForPartialScan(true);
+    const bool waitFiveKeyTx = fiveKeyWindow && !named && !sixGroup &&
+        MtkPartialSubset::earlyFiveMode(set,mode,s->wantSae,s->wantOwe) &&
         !s->scanRunning && !c.looking && !c.waiting && !c.attached && !c.hot(now);
     const bool mayWaitOnFive = recentSweep && fiveHeld;
     const bool ordinaryWait = (mayWaitOnSix || scanSixFromTwo || mayWaitOnFive) &&
@@ -1961,6 +2095,96 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
         s->setProperty("MtkPartialScanAdmission", detail);
     }
     if (queuedOnly && !waitForHome) return -1;
+    // A Native passive selection can ask for the short 2.4 GHz group while the
+    // station is associated on 6 GHz. The baseline refuses that set (the
+    // 2.4 GHz radio is not the home radio), so Native falls back to an
+    // ordinary full-domain sweep: the 36-channel amplification this candidate
+    // removes. EVERY such request now receives a real ticket, so Native never
+    // takes that fallback:
+    //   - hard blocker (ownership/association/recovery/grant room) -> an
+    //     independent reject ticket whose only terminal is the normal failure;
+    //   - soft blocker (hot / stale beacon / busy owner) or an open window ->
+    //     the shared partial queue, bounded-waiting for the existing
+    //     quiet-link/fresh-beacon window and then running the short scan.
+    // A live partial transaction is never clobbered: that case also gets the
+    // independent reject ticket.
+    // Only take ownership while the station is associated and keyed.
+    // In particular, a stale target band after disconnect is not a home.
+    unsigned shortTwoCount = 0;
+    bool boundedGroup = false;
+    bool representable = false;
+    if (trySix && !named && !sixGroup && !queuedOnly && s->timer && s->connectedSixScan()) {
+        const bool field = mode == MtkLegacyScanMode::Passive &&
+                           MtkPartialSubset::fieldGroup(set, &shortTwoCount);
+        if (field || (c.hot(now) && mode != MtkLegacyScanMode::Passive)) {
+            uint8_t ch[48];
+            uint32_t fl[48], n2;
+            const uint32_t total = s->domainChannels(ch, fl, &n2);
+            representable = field ? MtkPartialSubset::admits(set,mode,ch,fl,total,n2,s->dbdcOn)
+                                  : MtkPartialSubset::hotLegacy(*set,mode,ch,fl,total,n2,
+                                                                 s->dbdcOn,shortTwoCount);
+            boundedGroup = field || representable;
+        }
+    }
+    if (boundedGroup) {
+        const uint64_t base = c.partial.ticket > c.subsetRejectTicket ?
+                              c.partial.ticket : c.subsetRejectTicket;
+        const uint64_t subsetTicket = now > base ? now : base + 1;
+        const bool livePartial = c.partial.active || c.partial.queued || c.partial.recoveryProbe;
+        MtkPartialSubset::Blocker blocker = MtkPartialSubset::Blocker::Hard;
+        const char *why = "owner";
+        if (!livePartial) {
+            if (representable) {
+                why = s->subsetAdmissionReason(now);
+                blocker = s->subsetWaitBlocker(false, now);
+            } else {
+                why = "domain";
+            }
+        }
+        if (livePartial || !representable || blocker == MtkPartialSubset::Blocker::Hard) {
+            // Independent rejection ticket: no shared partial slot is touched,
+            // no scan is started, and Native still sees a normal failure for
+            // this serial instead of falling back to the full-domain sweep.
+            c.subsetRejectTicket = subsetTicket;
+            *ticket = subsetTicket;
+            s->publishPartialSubsetLine(subsetTicket, "cancelled", why, shortTwoCount, 0);
+            return 0;
+        }
+        // Same ticket state machine as every other queued partial request:
+        // partial.queued/queuedBehindScanAt/set/mode/scope/ticket plus the
+        // existing home-return path. Only the layered wait bound and its
+        // terminal are new (MtkPartialSubset::wait).
+        c.partial.mode = mode;
+        c.partial.set = *set;
+        c.partial.scope = scope;
+        c.partial.sixGroup = c.partial.sixSegment = c.partial.namedSixVisited = 0;
+        c.partial.named = MtkNamedScanPlan{};
+        c.partial.namedUntil = 0;
+        c.partial.retainedGrant = grant.epoch;
+        c.partial.requireCoverage = true;
+        c.partial.returnAt = 0;
+        c.partial.returnGrantUntil = 0;
+        c.partial.yieldedHome = c.partial.scanCovered = c.partial.cancelTried = false;
+        c.partial.sixCacheHit = false;
+        c.partial.idlePassive = false;
+        c.partial.recoveryProbe = false;
+        c.partial.queuedSubset = true;
+        c.partial.subsetSince = now;
+        c.partial.subsetPublishedAt = 0;
+        c.partial.queuedBehindScanAt = now;
+        c.partial.waitingForFiveKeyTx = false;
+        c.partial.ticket = subsetTicket;
+        c.partial.result = 0;
+        c.partial.queued = true;
+        ++c.native;
+        *ticket = c.partial.ticket;
+        s->scanWanted = true;
+        // The new observable is authoritative for this class: state queued,
+        // reason (hot/beacon/grant/...), wait_ms/limit_ms and the two-channel
+        // count. Existing properties keep their baseline formats.
+        s->publishPartialSubset("queued", nullptr);
+        return 0;
+    }
     const bool retainedRf3 = trySix && (waitForHome || s->smallScanOnSix(now));
     const uint64_t fiveBeacon = s->associatedBeacon.lastOn(s->tgtCh, MTK_RF_5G, now, s->rxAmsduGeneration, s->tgtBssid);
     const bool fiveReady = fiveHeld && s->retainFiveForPartialScan(now);
@@ -1973,6 +2197,13 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
                  unsigned(s->parkAwaitRx), grant.epoch, unsigned(s->rxRescan.deferred),
                  unsigned(fiveGrant), unsigned(waitFiveKeyTx && waitForHome));
         s->setProperty("MtkPartialScanFiveAdmission", detail);
+        if (!fiveLink && fiveGrant) {
+            char early[160];
+            snprintf(early,sizeof(early),"at %llu grant %llu mode %u keyTxOnly %u queued %u looking %u force %u port %u ptk %u",
+                     now,grant.epoch,unsigned(mode),unsigned(fiveKeyWindow),unsigned(waitFiveKeyTx && waitForHome),
+                     unsigned(c.looking),unsigned(c.activeForce != 0),unsigned(s->portOpen),unsigned(s->ptkInstalled));
+            s->setProperty("MtkPartialScanFiveEarly",early);
+        }
     }
     const bool linked = (ownRf2 || retainedRf3 || retainedFive) && s->joinState == 5 && s->linkUp && s->portOpen;
     if (!s->isMt7927 || !s->timer || s->reloadInProgress || s->fwDead || (!linked && !idle) || !s->ifEnabled ||
@@ -2014,6 +2245,8 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
         requireCoverage = requireCoverage || (retainedRf3 && (!plan.onlyTwo() || !plan.atMostThreeChannels()));
     }
     c.partial.mode = mode;
+    c.partial.queuedSubset = false;
+    c.partial.subsetSince = c.partial.subsetPublishedAt = 0;
     c.partial.set = *set; c.partial.scope = scope;
     c.partial.sixGroup = sixGroup;
     c.partial.sixSegment = c.partial.namedSixVisited = 0;
@@ -2028,7 +2261,9 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
     c.partial.idlePassive = idle;
     c.partial.queuedBehindScanAt = waitForHome ? now : 0;
     c.partial.waitingForFiveKeyTx = waitFiveKeyTx && waitForHome;
-    c.partial.ticket = now > c.partial.ticket ? now : c.partial.ticket + 1;
+    const uint64_t previousTicket = c.partial.ticket > c.subsetRejectTicket ?
+                                    c.partial.ticket : c.subsetRejectTicket;
+    c.partial.ticket = now > previousTicket ? now : previousTicket + 1;
     ++c.native;
     *ticket = c.partial.ticket;
     // The selection state machine can issue the same small passive group
@@ -2071,15 +2306,42 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
 
 int MtkWlan::opPartialResult(void *core, uint64_t ticket) {
     auto *s = static_cast<MtkWlan *>(core);
-    if (!s || !ticket || ticket != s->scanCache.partial.ticket || s->countryPending ||
-        !(s->scanCache.partial.scope == s->scanScope())) return -1;
-    const auto &p = s->scanCache.partial;
+    if (!s) return -1;
+    // An independent reject ticket (a live partial owns the shared slot, or a
+    // hard blocker) has exactly one terminal: the normal failure. It never
+    // touches the live partial transaction.
+    if (ticket && s->scanCache.subsetRejectTicket == ticket) {
+        s->scanCache.subsetRejectTicket = 0;
+        return -1;
+    }
+    auto &partial = s->scanCache.partial;
+    const bool owned = ticket && ticket == partial.ticket;
+    // A queued short legacy subset answers -1 (a normal failure for this serial)
+    // and drops its queue instead of staying armed for a scan nobody polls.
+    const auto failSubset = [&](const char *state) {
+        if (owned && partial.queuedSubset && partial.queued) s->failQueuedSubset(state);
+        return -1;
+    };
+    if (!owned || s->countryPending || !(partial.scope == s->scanScope()))
+        return failSubset("cancelled");
+    const auto &p = partial;
+    if (p.queuedSubset && p.queued) {
+        // Poll path. Only the bound or a hard blocker ends the ticket here; an
+        // open window is NOT a terminal (scanService starts the scan), so the
+        // first poll after admission still answers "pending" (ready=false).
+        const uint64_t now = s->ioNowMs();
+        const MtkPartialSubset::Blocker blocker = s->subsetWaitBlocker(true, now);
+        const MtkPartialSubset::Wait state = MtkPartialSubset::wait(true, blocker, false, p.subsetSince, now);
+        if (state == MtkPartialSubset::Wait::Timeout) return failSubset("failure-timeout");
+        if (state != MtkPartialSubset::Wait::Waiting) return failSubset("cancelled");
+        return 0;
+    }
     if (p.idlePassive) {
         if (!s->idleForPassiveScan() || (p.result == 1 && (s->scanRunning || p.generation != s->bssGen)))
             return -1;
         return p.result;
     }
-    if (!s->linkUp || !s->portOpen) return -1;
+    if (!s->linkUp || !s->portOpen) return failSubset("cancelled");
     if (p.recoveryProbe) return -1;
     if (p.sixCacheHit && (s->scanRunning || s->nBss >= MTK_BSS_CACHE ||
         s->scanCache.sixPassive.freshChannels(p.scope, p.sixGroup, s->ioNowMs()) != p.sixGroup)) return -1;
@@ -2095,6 +2357,7 @@ int MtkWlan::opPartialResult(void *core, uint64_t ticket) {
         if (p.queued && p.waitingForFiveKeyTx)
             return p.queuedHomeResult(s->fiveHomeForPartialScan(true), false, now);
         if (!s->fiveHomeForPartialScan() || (p.result == 1 && !s->retainFiveForPartialScan(now))) return -1;
+        if (p.result == 1) s->scanCache.fiveReadTicket = ticket;
     }
     if ((p.sixGroup || p.named.count) && !p.retainedGrant && !s->twoHomeForSixGroup()) return -1;
     if (p.named.count && !p.result && s->ioNowMs() >= p.namedUntil) return -1;
@@ -2138,7 +2401,22 @@ void MtkWlan::finishPartialScan(int result) {
             }
         }
     }
+    // A terminal already recorded for this ticket (Native abandonment or a
+    // bounded failure) is never overwritten by a later success.
+    if (partial.queuedSubset && partial.result < 0) {
+        publishPartialSubset("cancelled", "abandon");
+        partial.queuedSubset = false;
+        return;
+    }
     partial.result = result;
+    // The bounded legacy subset reaches its ticket terminal here: a verified
+    // short scan plus home return is the success, anything else is a normal
+    // failure (-1) for the original request.
+    if (partial.queuedSubset) {
+        publishPartialSubset(result == 1 ? "success" : "cancelled",
+                             result == 1 ? "none" : "home-return");
+        partial.queuedSubset = false;
+    }
 }
 
 void MtkWlan::publishPhysicalReceipt() {
@@ -2748,7 +3026,16 @@ void MtkWlan::scanCacheService() {
     if (now < scanCache.cacheDue) return;
     const unsigned replies = scanCache.cached;
     scanCache.cached = 0;
-    if (scanRunning || scanWanted || !canReuseScan(now, true)) {
+    // A not-yet-started 2.4 GHz subset is the only owner of scanWanted while
+    // it waits for its quiet window. It is not an ordinary physical scan, so a
+    // pending cache-hit reply must still be delivered from the cache instead
+    // of being requeued behind the subset (which can push that request to the
+    // Native 25 s timeout and expose a cached-BSS "success"). Keep the
+    // subset's scanWanted; only the other owners requeue.
+    const bool subsetOnly = scanCache.subsetQueueHoldsWanted() && !scanRunning &&
+                            !scanCache.waiting && !scanCache.attached &&
+                            scanCache.forced == scanCache.forceAssigned;
+    if (scanRunning || (scanWanted && !subsetOnly) || !canReuseScan(now, true)) {
         if (scanRunning && !scanCache.partial.active && !(scanCache.rxRecovery && rxRescan.homeOnly) &&
             scanCache.looking && scanCache.running == scanScope() && !countryPending)
             scanCache.attached += replies;
@@ -2884,6 +3171,7 @@ int MtkWlan::scanStart(bool recovery) {
         n = 1;
         n2 = 0;
     } else if (recovery && !n) return -16;
+    const bool revisiting = !recovery && partial.queued && rnrRevisit.owns(partial);
     if (partial.queued) {
         partial.queued = false;
         bool coveredFromCache = false;
@@ -2935,7 +3223,13 @@ int MtkWlan::scanStart(bool recovery) {
             } else {
                 MtkLegacyScanPlan plan;
                 const bool heldWideRadio = retained || retainedFive;
-                if (plan.select(partial.set, ch, flags, n, n2, dbdcOn, partial.mode, heldWideRadio) &&
+                const auto &wanted = revisiting ? rnrRevisit.missing : partial.set;
+                if ((!revisiting || (retainedFive && wantSae && !wantOwe && !userScanPending &&
+                     !rxRescan.deferred && !homeRenew.waiting() && !saeQuery.running && !saeQuery.respond &&
+                     !sixScan.active && !sixScan.pending && !sixScan.menu.grant &&
+                     joinParkGrant.deadline > now + 25000 && rnrRevisit.ready(scanCache,bssGen,now))) &&
+                    plan.select(wanted, ch, flags, n, n2, dbdcOn, partial.mode, heldWideRadio) &&
+                    (!revisiting || (plan.onlyTwo() && plan.count == rnrRevisit.channels)) &&
                     (!heldWideRadio || plan.onlyTwo() || plan.atMostThreeChannels())) {
                     memcpy(ch, plan.primary, plan.count);
                     n = plan.count;
@@ -2944,8 +3238,18 @@ int MtkWlan::scanStart(bool recovery) {
                 }
             }
         }
+        if (partial.active && partial.queuedSubset) partial.queuedBehindScanAt = 0;
         if (!partial.active) {
             partial.result = coveredFromCache ? 1 : -1;
+            if (partial.queuedSubset) {
+                // The safe window or its ownership changed between the queue
+                // decision and this start: answer the original request with
+                // the normal failure terminal, never with a full sweep.
+                const char *why = coveredFromCache ? "none" : subsetWaitReason(now);
+                if (!coveredFromCache && !strcmp(why, "none")) why = "gen";
+                publishPartialSubset(coveredFromCache ? "success" : "cancelled", why);
+                partial.queuedSubset = false;
+            }
             if (!scanCache.waiting && scanCache.forceAssigned == scanCache.forced) return 0;
         }
     }
@@ -2971,7 +3275,7 @@ int MtkWlan::scanStart(bool recovery) {
     uint8_t *w = sc;
     scanSeq = (uint8_t)((scanSeq % 0x7f) + 1);
     // Keep received BSSes from all segments in one ticket's generation.
-    if (!partial.active || !partial.named.count || !partial.named.offset) bssGen++;
+    if (!partial.active || (!revisiting && (!partial.named.count || !partial.named.offset))) bssGen++;
     w[0] = (uint8_t)(0x80 | scanSeq);             // seq_num | band_idx << 7 (0xff truncates to 1)
     w += 4;
     put16(w, 1); put16(w + 2, 20);                // UNI_SCAN_REQ
@@ -3047,6 +3351,10 @@ int MtkWlan::scanStart(bool recovery) {
             else {
                 partial.result = -1;
                 partial.active = partial.recoveryProbe = false;
+                if (partial.queuedSubset) {
+                    publishPartialSubset("failed", "start");
+                    partial.queuedSubset = false;
+                }
             }
         }
     } else if (scanCache.activeForce) scanCache.forceAssigned=scanCache.activeForce;
@@ -3076,6 +3384,7 @@ int MtkWlan::scanStart(bool recovery) {
     }
     scanRunning = true;
     scans++;
+    if (partial.active && partial.queuedSubset) publishPartialSubset("running", "none");
     return 0;
 }
 
@@ -3191,6 +3500,29 @@ void MtkWlan::scanService() {
         snprintf(info, sizeof(info), "ticket %llu grant %llu afterMs %llu beaconMs %llu result %d",
                  partial.ticket, partial.retainedGrant, partial.returnAt, beacon, result);
         setProperty("MtkPartialScanHome", info);
+        // The first pass has an exact RF2 receipt and a fresh RF5 home
+        // beacon. Keep its request and generation. With no competing owner
+        // allow a single passive follow-up for missing source frames only.
+        if (five && wantSae && !wantOwe && result == 1 && current && !scanRunning &&
+            !scanWanted && !userScanPending && !rxRescan.deferred && !homeRenew.waiting() &&
+            !saeQuery.running && !saeQuery.respond && !sixScan.active && !sixScan.pending &&
+            !sixScan.menu.grant && !countryPending && !onFallback &&
+            joinParkGrant.deadline > now + 25000 && (int32_t)(ticks-scanRetryAt)>=0 &&
+            rnrRevisit.plan(scanCache, bss, unsigned(nBss), MTK_BSS_CACHE, bssGen, now)) {
+            partial.returnAt=0;
+            partial.active=false;
+            partial.queued=true;
+            partial.mode=MtkLegacyScanMode::Passive;
+            scanWanted=true;
+            cmKick=true;
+            char observed[144];
+            snprintf(observed,sizeof(observed),"ticket %llu at %llu grant %llu count %u mask %02x%02x gen %u",
+                     partial.ticket,now,partial.retainedGrant,unsigned(rnrRevisit.channels),
+                     unsigned(rnrRevisit.missing.bits[0][1]),unsigned(rnrRevisit.missing.bits[0][0]),
+                     unsigned(bssGen));
+            setProperty("MtkPartialScanRnrRevisit",observed);
+            return;
+        }
         finishPartialScan(result);
         cmKick = true;
         if (partial.queued) return;
@@ -3223,7 +3555,11 @@ void MtkWlan::scanService() {
         const bool homeRecovery = recovery && rxRescan.homeOnly;
         const bool five = partial.retainedGrant && tgtRfBand == MTK_RF_5G && scanCache.channels <= 3;
         const bool idlePassive = partial.active && partial.idlePassive;
-        const bool bounded = homeRecovery || idlePassive || (partial.active && (partial.yieldedHome || partial.sixGroup || five));
+        // The bounded 2.4 GHz subset is a private short scan: it uses the
+        // partial 1200 ms cancel / 2500 ms timeout budget, so (<=15 s queue
+        // wait + scan + home return) stays inside the Native 25 s poll.
+        const bool bounded = homeRecovery || idlePassive ||
+            (partial.active && (partial.queuedSubset || partial.yieldedHome || partial.sixGroup || five));
         const uint64_t now = ioNowMs();
         const uint64_t elapsed = now - scanPhysicalStartMs;
         bool cancelled = false;
@@ -3321,6 +3657,22 @@ void MtkWlan::scanService() {
         return;
     }
     if (scanWanted && !fwDead && (joinState == 0 || joinState == 5)) {
+        // A queued short legacy subset has its own bounded terminal.
+        // Check it before the RX/home-renew early returns below so its ticket
+        // can never outlive the bound, and drop scanWanted for this request
+        // when no other owner needs the radio (so it cannot fall through to
+        // an ordinary full-domain sweep).
+        if (partial.queuedSubset && partial.queued) {
+            const uint64_t now = ioNowMs();
+            const auto blocker = subsetWaitBlocker(true, now);
+            const auto state = MtkPartialSubset::wait(true, blocker, true,
+                                                      partial.subsetSince, now);
+            if (state == MtkPartialSubset::Wait::Timeout ||
+                state == MtkPartialSubset::Wait::Cancelled) {
+                failQueuedSubset(state == MtkPartialSubset::Wait::Timeout ? "failure-timeout" : "cancelled");
+                if (!scanWanted) return;
+            }
+        }
         if (partial.queued && partial.named.count &&
             (ioNowMs() >= partial.namedUntil || !(partial.scope == scanScope()))) {
             partial.queued = false;
@@ -3355,23 +3707,48 @@ void MtkWlan::scanService() {
                 : __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
             const bool ready = two || five ? !scanCache.hot(scanNow) && (!five || retainFiveForPartialScan(scanNow)) :
                                               smallScanOnSix(scanNow);
-            const int readiness = partial.queuedHomeResult(current,
-                beacon > partial.queuedBehindScanAt && ready, scanNow);
-            if (!readiness) return;
-            if (partial.waitingForFiveKeyTx) {
-                char detail[144];
-                snprintf(detail, sizeof(detail), "ticket %llu atMs %llu beaconMs %llu result %d",
-                         partial.ticket, scanNow, beacon, readiness);
-                setProperty("MtkPartialScanFiveKeyWait", detail);
-            }
-            partial.queuedBehindScanAt = 0;
-            partial.waitingForFiveKeyTx = false;
-            if (readiness < 0) {
-                partial.result = -1;
-                partial.queued = false;
-                if (!scanCache.waiting && scanCache.forced == scanCache.forceAssigned && !userScanPending) {
-                    scanWanted = false;
+            const bool window = beacon > partial.queuedBehindScanAt && ready;
+            if (partial.queuedSubset) {
+                // An admitted short legacy channel group queued on a
+                // 6 GHz home. It starts only through the existing quiet-link/
+                // fresh-beacon window, or ends with the bounded normal failure
+                // for its own ticket; it never becomes a full-domain sweep.
+                // Hard blockers fail at once so the queue never holds up a
+                // renewal, an RX rescan or a switch.
+                const auto blocker = subsetWaitBlocker(true, scanNow);
+                const auto state = MtkPartialSubset::wait(true, blocker, window,
+                                                          partial.subsetSince, scanNow);
+                if (state == MtkPartialSubset::Wait::Waiting) {
+                    publishPartialSubset("queued", nullptr);
                     return;
+                }
+                if (state != MtkPartialSubset::Wait::Ready) {
+                    failQueuedSubset(state == MtkPartialSubset::Wait::Timeout ? "failure-timeout" : "cancelled");
+                    if (!scanWanted) return;
+                } else {
+                    // Keep queuedBehindScanAt: scanStart() consumes the queue
+                    // and clears it, so a start deferred by the scan retry
+                    // backoff re-evaluates the window instead of failing.
+                    publishPartialSubset("ready", "none");
+                }
+            } else {
+                const int readiness = partial.queuedHomeResult(current, window, scanNow);
+                if (!readiness) return;
+                if (partial.waitingForFiveKeyTx) {
+                    char detail[144];
+                    snprintf(detail, sizeof(detail), "ticket %llu atMs %llu beaconMs %llu result %d",
+                             partial.ticket, scanNow, beacon, readiness);
+                    setProperty("MtkPartialScanFiveKeyWait", detail);
+                }
+                partial.queuedBehindScanAt = 0;
+                partial.waitingForFiveKeyTx = false;
+                if (readiness < 0) {
+                    partial.result = -1;
+                    partial.queued = false;
+                    if (!scanCache.waiting && scanCache.forced == scanCache.forceAssigned && !userScanPending) {
+                        scanWanted = false;
+                        return;
+                    }
                 }
             }
         }

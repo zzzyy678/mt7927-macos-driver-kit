@@ -65,10 +65,16 @@ clang++ -std=c++11 -Wall -Wextra -Werror -pedantic \
 
 printf 'Running field-baseline Wi-Fi regressions\n'
 for name in associated_beacon link_tx_counts named_scan_plan rx_watchdog_rescan \
-    six_home_expiry_renew six_home_renew_geometry six_tx_amsdu_suppression; do
+    six_home_expiry_renew six_home_renew_geometry six_tx_amsdu_suppression \
+    five_sae_home sae_freeze short_legacy_load five_passive_key rnr_revisit two_tx_group \
+    partial_subset_wait exact_group scan_load_gate six_su_feedback six_tx_status_interval two_home_survey tx_free_regression; do
   clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \
     -Iwifi/core/src "wifi/core/tests/$name.cpp" -o "$TEST_DIR/$name"
   "$TEST_DIR/$name"
+done
+for name in assoc_comeback rnr_source_observation rf5_key_wait_ticket_result \
+    subset_poll_boundary subset_recovery_gate_mock scan_cache_subset_mock rx_relapse_gate; do
+  python3 -B "wifi/core/tests/$name.py"
 done
 for name in partial_rf2_group six_directed; do
   clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \

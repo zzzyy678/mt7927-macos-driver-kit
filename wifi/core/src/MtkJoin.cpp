@@ -15,6 +15,7 @@
 // never issues firmware commands; everything here runs on the tick or the bring-up thread.
 
 #include "MtkWlan.hpp"
+#include "MtkSaeHome.hpp"
 #include "MtkSixAssoc.hpp"
 #include "MtkCrypto.h"
 #include "MtkJoinPolicy.hpp"
@@ -1204,9 +1205,64 @@ bool MtkWlan::ownsIpHome() const {
     return ipHomeGate() == MtkIpHomeStage::Ready;
 }
 
+bool MtkWlan::startFiveRxSurvey(uint64_t now) {
+    if (!rxRescanOn || !wantSae || wantOwe || tgtRfBand != MTK_RF_5G ||
+        !isMt7927 || !rlm6639 || rlmLinux || !heActive || !htActive || !tgtRsn ||
+        chBw != 2 || assoc20Only || !mtkJoinRocSco(tgtCh, chCenter, chBw, apHtPrimary, apHtOp) ||
+        secCipher != CIPHER_CCMP || !(saeKeys.slot_mask & 0x0fu) || !(saeKeys.slot_mask & 0x30u) ||
+        scanWanted || scanRunning || userScanPending || rxRescan.deferred || homeRenew.waiting() ||
+        sixScan.active || sixScan.pending || sixScan.menu.grant || saeQuery.running || saeQuery.respond ||
+        !retainFiveForPartialScan(now)) return false;
+    const auto scope = scanScope();
+    const auto attempt = att.attemptsStarted();
+    if (!MtkSaeHome::confirmedFreeze(joinParkGrant,scanCache,scope,lmacMib,att.epoch(),
+        attempt,fiveRxAttempt,joinRocTok,uint8_t(rocTok + 1),chCenter,tgtBssid,now)) return false;
+    fiveRxAttempt = attempt;
+    MtkSaeHome::prepare(scanCache,scope,joinParkGrant.epoch,now);
+    const uint64_t ticket = scanCache.partial.ticket;
+    const int rc = scanStart();
+    if (rc || scanCache.partial.ticket != ticket || !scanCache.partial.active) return false;
+    __atomic_store_n(&fiveRxTicket,ticket,__ATOMIC_RELEASE);
+    return true;
+}
+
 void MtkWlan::serviceIpHome() {
     if (!ipHomePending || ipHomeDone) return;
     const MtkIpHomeStage gate = ipHomeGate();
+    // Keep PSK's channel-context rewrite and CNM query out of SAE. The two
+    // security paths share only the ordered bidirectional IP trigger.
+    if (gate == MtkIpHomeStage::IneligibleLink && wantSae && !wantOwe &&
+        tgtRfBand == MTK_RF_5G && isMt7927 && ipHomeEnabled && rlm6639 && !rlmLinux &&
+        tgtRsn && heActive && htActive && chBw == 2 && !assoc20Only && !preRlmWide &&
+        !parkJoinWide && !rocParkWide && !parklessOn && !chanSwitchOn && !parkRelDelayMs &&
+        !homeRenewWide && mtkJoinRocSco(tgtCh, chCenter, chBw, apHtPrimary, apHtOp) &&
+        joinState == 5 && linkUp && ifEnabled && portOpen && ptkInstalled &&
+        secCipher == CIPHER_CCMP && !fwDead && !reloadInProgress && !deauthPending &&
+        !disconnectPending && !switchPending && !countryPending && !onFallback &&
+        saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted() &&
+        (saeKeys.slot_mask & 0x0fu) && (saeKeys.slot_mask & 0x30u)) {
+        const auto scope = scanScope();
+        const uint64_t now = ioNowMs();
+        const uint64_t beacon = associatedBeacon.lastOn(tgtCh, MTK_RF_5G, now, rxAmsduGeneration, tgtBssid);
+        const bool idle = !scanWanted && !scanRunning && !userScanPending && !rxRescan.deferred &&
+            !homeRenew.waiting() && !sixScan.active && !sixScan.pending && !sixScan.menu.grant &&
+            !saeQuery.running && !saeQuery.respond && (int32_t)(ticks - scanRetryAt) >= 0;
+        const auto action = MtkSaeHome::plan(joinParkGrant, scanCache, scope, ipHomeEpoch,
+            joinRocTok, uint8_t(rocTok + 1), tgtBssid, now, beacon, idle,
+            idle && retainFiveForPartialScan(now));
+        if (action == MtkSaeHome::Decision::Wait) {
+            traceIpHome(MtkIpHomeStage::WaitScan);
+            return;
+        }
+        if (action == MtkSaeHome::Decision::Visit) {
+            ipHomePending = false;
+            ipHomeDone = true;
+            MtkSaeHome::prepare(scanCache, scope, ipHomeEpoch, now);
+            traceIpHome(MtkIpHomeStage::SaeVisit);
+            scanStart();
+            return;
+        }
+    }
     traceIpHome(gate);
     // Retain the ordered IP delivery across a temporary radio user. Every tick
     // revalidates the original owner, including its deadline, before using it.

@@ -64,6 +64,7 @@
 #include "MtkGatewayFreeReport.hpp"
 #include "MtkUniReply.hpp"
 #include "MtkLmacMib.hpp"
+#include "MtkSaeHome.hpp"
 #include "MtkHomeNoise.hpp"
 #include "MtkFwLog.hpp"
 #include "MtkBandIdleQuery.hpp"
@@ -78,6 +79,7 @@
 #include "MtkRxChain.hpp"
 #include "MtkRxAmsdu.hpp"
 #include "MtkScanCache.hpp"
+#include "MtkRnrRevisit.hpp"
 #include "MtkRxRescan.hpp"
 #include "MtkSixScan.hpp"
 #include "MtkMgmtRxCensus.hpp"
@@ -261,6 +263,21 @@ private:
     bool connectedSixScan() const;
     bool smallScanOnSix(uint64_t now) const;
     bool twoHomeForSixGroup() const;
+    // Bounded 2.4 GHz-only passive subset queued from a 6 GHz associated home
+    // (MtkPartialSubset): live reason, layered blocker, observable state and a
+    // normal-failure end. Every request of that class gets a real ticket.
+    void subsetFillReasons(MtkPartialSubset::Reasons &r, uint64_t now) const;
+    const char *subsetWaitReason(uint64_t now) const;
+    const char *subsetAdmissionReason(uint64_t now) const;
+    MtkPartialSubset::Blocker subsetWaitBlocker(bool owned, uint64_t now) const;
+    void publishPartialSubsetLine(uint64_t ticket, const char *state, const char *reason,
+                                  unsigned two, uint64_t since);
+    void publishPartialSubset(const char *state, const char *reason);
+    void failQueuedSubset(const char *state);
+    // Recovery/renewal preemption: end a waiting 2.4 GHz subset with its
+    // normal failure before the recovery reuses the partial slot or the home
+    // grant epoch changes. Returns true when a subset ticket was ended.
+    bool endQueuedSubsetForRecovery();
     bool idleForPassiveScan() const;
     bool fiveHomeForPartialScan(bool allowRecentKeyTx = false) const;
     bool retainFiveForPartialScan(uint64_t now) const;
@@ -340,6 +357,7 @@ private:
     void cmResult(uint32_t result, const uint8_t *peer = nullptr);
     int coreScan(bool native = false, bool repeatedWildcard = false);
     MtkScanCache scanCache;
+    MtkRnrRevisit rnrRevisit;
     uint64_t scanPhysicalStartMs = 0;
     void restoreScanHome();
     MtkSixScan sixScan;
@@ -603,6 +621,11 @@ private:
     void lmacPathSample(uint64_t now, bool owned);
     void noteLmacReply(const uint8_t *p, uint32_t len, uint8_t source);
     MtkLmacMib lmacMib;
+    MtkSaeHome::Pending fivePending;
+    // Both triggers share one private primary visit per association.
+    uint32_t fiveRxAttempt = 0;
+    uint64_t fiveRxTicket = 0;
+    bool startFiveRxSurvey(uint64_t now);
     MtkHomeNoise homeNoise;
     bool noiseOwner() const;
     bool sameNoiseHome() const;

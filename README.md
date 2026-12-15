@@ -9,9 +9,9 @@
 
 > **主线源码 · [预发布版 0.2.0-rc.1](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases/tag/v0.2.0-rc.1)**
 >
-> [主线新增改动](CHANGELOG.md#未发布--main)涉及扫描取消、收包恢复判定和蓝牙复位次数限制。
+> [主线改动](CHANGELOG.md#未发布--main)包括限制部分扫描的等待时间、恢复 5 GHz SAE 工作信道和加强收包检查。[12 月 15 日实测与待验项目](docs/FIELD-2026-12-15.md)
 >
-> 主线源码已通过本地构建和离线测试。公开版移除了两项现场专用诊断，生成的构件有独立的 UUID 和 SHA-256，仍待实机复验。表中的「历史实测」对应当时验证过的具体构件。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
+> 主线 Core `72EF7590` 已搭配现场 Native `D0128619` 和蓝牙加载器 `0732E279` 启动。公开三件套已通过本地构建和离线测试，整套实机验证仍待完成。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
 
 ## 能力与验证
 
@@ -28,7 +28,7 @@
 | AWDL、AirDrop 发现与蓝牙 RX | 实验 | 有 AWDL 接口和部分设备发现记录。蓝牙 RX 候选已通过离线测试，运行时传输仍待验证。 |
 | 320 MHz、EHT 打孔、MLO、AirDrop 文件传输、Wi-Fi 和蓝牙睡眠唤醒恢复 | 未实现 | 详见完整能力表。 |
 
-6 GHz 暖态内网 TCP 测得 **605.4 Mbps 上行、633.9 Mbps 下行**。同版较早一轮为 572.7 / 429.7 Mbps，并出现下行停收。另有一次从 5 GHz 切换到 6 GHz 需重试。可重复的双向 600 Mbps、负载下 TX PHY 及跨信道授权到期的持续收包仍待验收。[完整实测记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
+**6 GHz EHT160 内网首测**使用 Core `72EF7590` 和现场 Native，每方向 20 秒，**上行 613.2 Mbps、下行 651.5 Mbps**。切换耗时与持续收包仍待验证。[实机复验与限制](docs/FIELD-2026-12-15.md) · [历史记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
 
 Linux 上游的 MT7927 停收问题单独跟踪。[Linux 工单 #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 

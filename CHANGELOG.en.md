@@ -6,6 +6,12 @@ All notable repository-level changes are recorded here. Component versions are l
 
 ## Unreleased · main
 
+- On 6 GHz, allow the existing fallback scan to start earlier when bulk delivery briefly resumes after a verified home-channel visit and then both data and beacons disappear again. The retry budget and reload rules are unchanged.
+- Bound the wait for short 2.4 GHz scans while connected on 6 GHz. A failed request returns its own result without expanding into a full scan. Recheck up to three channels for missing Reduced Neighbor Report (RNR) sources.
+- A 5 GHz SAE link can use its single passive visit earlier if MAIN RX stops while TX and MCU progress and the same grant has fresh FIFO overflow evidence. The reload watchdog retains its original settings. A delayed hardware counter can confirm the same event once, within one second, on the next consecutive reply.
+- On 5 GHz SAE, allow a passive revisit of the primary channel when the firmware retains a narrow grant. Check the returned width and limit recovery to one attempt per confirmed receive freeze on a given association attempt.
+- Request individual status for isolated 2.4 GHz HE20 unicast IP frames after transmission failures while a Block Ack request remains pending. Keep the retry count and firmware rate selection unchanged.
+- Cap 2.4 GHz width at the current HT operation. Track grouped TX_FREE reports separately from packet acknowledgments. Add host tests for scan ownership, grant changes and TX status. [Field results and gaps](docs/FIELD-2026-12-15.en.md)
 - A 2.4 GHz connection now issues at most one cancellation per supplemental 6 GHz survey, even if the firmware reply is delayed.
 - RX recovery requires two increments of both delivery counters after the matching scan completion. Packets received during the sweep cannot establish recovery. Hardware validation of receive stalls remains open.
 - The standard Bluetooth loader shares a four-attempt reset limit across instances while the kext is loaded. Both pre-download resets and retries count.

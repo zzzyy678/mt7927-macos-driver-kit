@@ -4,6 +4,7 @@
 #include "MtkPartialScan.h"
 #include "MtkLegacyScanPlan.hpp"
 #include "MtkNamedScanPlan.hpp"
+#include "MtkPartialSubset.hpp"
 
 struct MtkScanScope {
     uint64_t link;
@@ -95,6 +96,12 @@ struct MtkScanCache {
         bool queued = false, active = false, requireCoverage = false;
         bool yieldedHome = false, scanCovered = false, cancelTried = false, recoveryProbe = false;
         bool sixCacheHit = false, waitingForFiveKeyTx = false, idlePassive = false;
+        // A 2.4 GHz-only passive subset queued while the 6 GHz home is busy.
+        // Reuses queued/queuedBehindScanAt/ticket/scope; the bound and its
+        // terminal are MtkPartialSubset::wait(). subsetPublishedAt throttles
+        // the waiting observable to one update per second.
+        bool queuedSubset = false;
+        uint64_t subsetSince = 0, subsetPublishedAt = 0;
         MtkLegacyScanMode mode = MtkLegacyScanMode::Active;
         bool passive() const { return mode != MtkLegacyScanMode::Active; }
         int result = -1;
@@ -113,6 +120,20 @@ struct MtkScanCache {
             return yieldedHome && !scanCovered ? -1 : 1;
         }
     } partial;
+
+    // A 2.4 GHz-only passive subset that cannot use the shared partial slot
+    // (another partial transaction is live) or whose safe prerequisites are
+    // hard-blocked still receives a real ticket: Native only skips its
+    // full-domain fallback when submit() returns a ticket. This independent
+    // slot stores just that ticket and answers -1 on the first poll, so a live
+    // partial transaction is never clobbered. Zero means no pending reject.
+    uint64_t subsetRejectTicket = 0;
+    // Successful RF5 poll and copying its results occur on a single Core
+    // gate turn. Only a later turn can reuse the completed slot.
+    uint64_t fiveReadTicket = 0;
+    // Internal home visits have no Native poller. Only a completed success
+    // releases this ticket to a later watchdog action on the same link.
+    uint64_t fivePrivateTicket = 0;
 
     uint64_t missingNamedSixChannels(uint64_t now, bool reuseAllowed) const {
         const uint64_t cached = reuseAllowed ? sixPassive.freshChannels(partial.scope, partial.sixGroup, now) : 0;
@@ -152,6 +173,15 @@ struct MtkScanCache {
     bool ordinaryQueueParked(uint64_t now) const {
         return loadDeferred && hot(now) && !looking && !attached && !cached &&
                !partial.queued && !partial.active && forced == forceAssigned;
+    }
+    // Recovery/RX-rescan and home-renew gates treat a queued partial ticket as
+    // the radio owner. A not-yet-started 2.4 GHz subset is different: it only
+    // waits for a quiet window and must never delay a recovery or renewal, so
+    // those gates ignore it (and the recovery path ends it with its normal
+    // failure before reusing the partial slot or changing the grant epoch).
+    bool partialQueueBlocksRecovery() const { return partial.queued && !partial.queuedSubset; }
+    bool subsetQueueHoldsWanted() const {
+        return partial.queuedSubset && partial.queued && !partial.active;
     }
     bool fresh(uint64_t now, const MtkScanScope &scope) const {
         return completeAt && now - completeAt < freshMs && complete == scope;
