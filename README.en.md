@@ -9,26 +9,32 @@ MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64
 
 > **Mainline source · [Prerelease 0.2.0-rc.1](https://github.com/zzzyy678/mt7927-macos-driver-kit/releases/tag/v0.2.0-rc.1)**
 >
-> [Mainline changes](CHANGELOG.en.md#unreleased--main) include bounded partial scans, 5 GHz SAE channel recovery and stricter RX checks. [December 15 field results and open tests](docs/FIELD-2026-12-15.en.md)
+> **6 GHz receive recovery is under test.** Under specific conditions, the driver can try one passive visit to the current channel before reloading firmware. This change is in [main](CHANGELOG.en.md#unreleased--main) and is not included in RC1.
 >
-> Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loader `0732E279`. The three public binaries passed local builds and offline tests. Hardware testing of the complete public set is pending. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
+> Mainline Core `D58FB252` ran the 6 GHz downlink tests with field Native `D0128619`. The public build uses Native `656520E4`. All three public components built and passed offline checks. Hardware validation of the complete set remains open. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
 
 ## Capabilities and validation
 
-| Capability | Status | Implementation and evidence |
+| Capability | Tested Core or status | Implementation and evidence |
 | --- | --- | --- |
-| **2.4 GHz** | Field combination tested | HE20 with two spatial streams and WPA2-PSK. Low-load probes returned 176/192. |
-| **5 GHz** | Field combination tested | EHT80 with two spatial streams and auto-join after reboot. A WPA2/WPA3 transition-mode AP negotiated SAE with PMF. Returning from 2.4 GHz took about 24 s. |
-| **6 GHz** | Field combination tested | **Wi-Fi 7 EHT160 with two spatial streams**, confirmed by macOS and the AP, with WPA3-SAE and PMF. Three of four LAN tests reached 600 Mbps in each direction. |
+| **2.4 GHz** | `C044BE23` | HE20 with two spatial streams and WPA2-PSK. Low-load probes returned 176/192. |
+| **5 GHz** | `C044BE23` | EHT80 with two spatial streams and auto-join after reboot. A WPA2/WPA3 transition-mode AP negotiated SAE with PMF. Returning from 2.4 GHz took about 24 s. |
+| **6 GHz** | `D58FB252` | macOS and the AP confirmed **Wi-Fi 7 EHT160 with two streams**, WPA3-SAE and PMF. Three 90-second downloads averaged 942.5, 951.6 and 640.3 Mbps. |
 | Channel widths and PHY modes | Implemented | Selection and fallback for 20, 40, 80, and 160 MHz, with link status for HT, VHT, HE, and EHT. Dedicated 40 MHz hardware validation is pending. |
 | WPA2, WPA3, and transition mode | Historical hardware tests | WPA3-SAE was tested on all three bands. Tests on 2.4 and 5 GHz also confirmed SAE and PMF on transition-mode networks. [2.4 / 5 GHz validation](docs/WPA3-SUB6.md) |
 | OWE and regulatory configuration | Implemented | Includes the Enhanced Open association path. `mtkcountry` takes a two-letter country or region code. |
 | Native macOS Wi-Fi | Implemented | The system Wi-Fi menu can scan for and select networks, and report association status and the active PHY mode. |
-| Bluetooth firmware loading and enumeration | Historical hardware tests | `MtkBt` loads the firmware and hands the USB interface back to macOS. MT6639 controller enumeration was verified. Bluetooth briefly reported off and recovered during field testing. |
+| Bluetooth firmware loading and enumeration | Historical hardware tests | `MtkBt` loads the firmware and hands the USB interface back to macOS. MT6639 controller enumeration was verified. Bluetooth was off before and after the latest Wi-Fi test. |
 | AWDL, AirDrop discovery, and Bluetooth RX | Experimental | AWDL interfaces and discovery have been observed on some devices. The Bluetooth RX candidate passes offline tests, with runtime transport still to be verified. |
 | 320 MHz, EHT puncturing, MLO, AirDrop file transfer, and Wi-Fi and Bluetooth sleep/wake recovery | Unimplemented | See the full capability matrix. |
 
-**6 GHz EHT160 · First LAN test** with Core `C044BE23` and the field Native measured **672.6 Mbps up and 881.6 Mbps down** over 20 seconds per direction. Download fell to 597.5 Mbps after one switch. On that association, a 90-second download averaged 615.7 Mbps with sustained reception after a home-channel visit. The retest reached 622.3/616.6 Mbps. Loss on 2.4 GHz, slow switches and missing scan results remain open. [Field retest and limits](docs/FIELD-2026-12-15.en.md) · [Earlier results](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
+### 6 GHz field results · December 15, 2026
+
+**The same association lasted about 15 minutes with zero firmware reloads.** Reception continued across the original channel grant deadline. One Wi-Fi probe was lost in the first run, and monitoring had a gap before the deadline test. The new recovery path has yet to trigger on hardware. The stall remains open.
+
+This round measured downlink only. Earlier 20-second tests with `C044BE23` reached 672.6 Mbps up and 881.6 Mbps down. Loss on 2.4 GHz, slow switching and missing scan results remain open.
+
+[Latest results and limitations](docs/FIELD-2026-12-15.en.md#d58fb252) · [Earlier results](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
 
 The upstream Linux MT7927 receive stall is tracked separately. [Linux issue #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 

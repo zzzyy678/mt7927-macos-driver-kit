@@ -3,8 +3,8 @@
 #include "MtkRxWatch.h"
 #include "MtkScanCache.hpp"
 
-// One recovery transaction per live RF3 association. A bounded home scan
-// can precede the ordinary scan. Only the MAIN watchdog can authorize a reload.
+// One ordinary recovery transaction per RF3 association. Only MAIN can
+// authorize a reload or substitute one final home-only visit for it.
 struct MtkRxRescan {
     struct Owner {
         MtkScanScope scope{};
@@ -263,6 +263,15 @@ struct MtkRxRescan {
         ++attempts;
     }
 
+    // Preserve the pending reload and require a new token, matching
+    // receipt, two data advances and a fresh beacon before claiming success.
+    void beginMainHome(const Owner &candidate, const mtk_rxwatch &decision, uint64_t now,
+                       uint32_t rx, uint64_t peer) {
+        begin(candidate, &decision, now, rx, peer, true);
+        homeOnly = true;
+        deadline = now + MtkScanCache::Partial::timeoutMs;
+    }
+
     void complete(uint8_t completedSeq, uint64_t now, bool matched, uint32_t rx, uint64_t peer,
                   bool terminal = false) {
         if (phase != Scanning || seq != completedSeq) return;
@@ -325,7 +334,7 @@ struct MtkRxRescan {
 
     bool retryFull(const Owner &current, uint64_t now, uint32_t rx, uint64_t peer,
                    uint64_t beaconMs, uint32_t beaconIntervalMs) {
-        if (!deferred || !homeOnly || !homeTerminal || !(owner == current) ||
+        if (fromMainWatchdog || !deferred || !homeOnly || !homeTerminal || !(owner == current) ||
             (phase != NoRx && phase != NoReceipt &&
              !homeRelapsed(now, rx, peer, beaconMs, beaconIntervalMs) &&
              !burstRelapsed(now, rx, peer, beaconMs, beaconIntervalMs))) return false;
@@ -370,7 +379,7 @@ struct MtkRxRescan {
     bool delivered(uint32_t rx, uint64_t peer) const { return rx != rxBefore && peer > peerBefore; }
 
     bool lostOnReturn(const Owner &current, uint32_t rx, uint64_t peer, uint64_t beaconMs) const {
-        return !deferred && phase == NoRx && fromBeaconLoss && owner == current && returnMs &&
+        return !deferred && !fromMainWatchdog && phase == NoRx && fromBeaconLoss && owner == current && returnMs &&
                delivered(rxAtReturn, peerAtReturn) && rx == rxAtReturn && peer == peerAtReturn &&
                beaconMs < returnMs;
     }

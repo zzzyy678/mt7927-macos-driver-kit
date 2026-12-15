@@ -6,6 +6,8 @@ All notable repository-level changes are recorded here. Component versions are l
 
 ## Unreleased · main
 
+- Allow a renewal retry after 10 seconds if heavy traffic and beacon loss recur on the grant following a verified 6 GHz home visit. If RX stalls again after repeated renewal, the renewal budget is exhausted and MAIN calls for a reload, allow one passive visit confined to the current channel. Add timing, timeout and ownership tests. [D58FB252 results and limits](docs/FIELD-2026-12-15.en.md#d58fb252)
+
 - Recheck a second loss on the same 6 GHz grant after a verified return. Account for TID 0 offload and require matching failed TX groups on 2.4 GHz.
 - On 6 GHz, allow the existing fallback scan to start earlier when bulk delivery briefly resumes after a verified home-channel visit and then both data and beacons disappear again. The retry budget and reload rules are unchanged.
 - Bound the wait for short 2.4 GHz scans while connected on 6 GHz. A failed request returns its own result without expanding into a full scan. Recheck up to three channels for missing Reduced Neighbor Report (RNR) sources.

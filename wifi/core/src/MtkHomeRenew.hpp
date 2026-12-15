@@ -96,7 +96,23 @@ struct MtkHomeRenew {
         return phase == Restored && sixOwner == owner && liveReleaseAvailable(owner, now) &&
                restoredAt && now >= restoredAt && now - restoredAt >= cooldown;
     }
-    bool canRepeatAfterHeavyBeaconLoss(const MtkRxRescan::Owner &owner, uint64_t now) const {
+    // A completed home visit can be followed by a same-channel regrant.
+    // The next bulk loss may arrive 11 s later. Its heavy witness lasts
+    // just 2 s, so waiting 20 s misses that loss and leaves only a reload.
+    // Allow a single earlier retry for the immediate successor of that
+    // proven visit. All other releases retain their existing cooldowns.
+    bool afterVerifiedHome(const MtkRxRescan::Owner &owner, const MtkRxRescan &visit) const {
+        return trigger == AfterScan && visit.phase == MtkRxRescan::Restored &&
+               !visit.deferred && !visit.fromMainWatchdog && visit.fromBeaconLoss &&
+               visit.homeOnly && visit.homeTerminal && visit.proofWindows >= 2 &&
+               visit.returnMs && restoredAt > visit.returnMs && !visit.command &&
+               visit.owner.sameAssociation(owner) && visit.owner.grant &&
+               releaseEpoch == visit.owner.grant && owner.grant == releaseEpoch + 1 &&
+               owner.token != visit.owner.token;
+    }
+    bool canRepeatAfterHeavyBeaconLoss(const MtkRxRescan::Owner &owner, uint64_t now,
+                                       const MtkRxRescan *visit = nullptr) const {
+        if (visit && afterVerifiedHome(owner, *visit)) return canRepeat(owner, now, 10000);
         // A scheduled expiry renewal has already returned to a verified home
         // channel. Keep one immediate recovery available on that new grant.
         if (trigger == LeaseExpiry) return canRepeat(owner, now, 0);
@@ -106,6 +122,34 @@ struct MtkHomeRenew {
         const uint64_t cooldown = trigger == RepeatedBeaconLoss ? beaconRepeatAfterRegrantMs : beaconRepeatMs;
         return canRepeat(owner, now, cooldown);
     }
+    // A fully earned MAIN reload can replace an earlier successful beacon
+    // visit with one final passive visit. The old receipt is consumed by
+    // beginMainHome(), never used as evidence for the current grant.
+    bool allowMainHome(const MtkRxRescan::Owner &owner, uint64_t now,
+                       const MtkRxRescan &visit, const MtkRxRescan::EchoWatch &flow,
+                       uint64_t beaconMs, const mtk_rxwatch &decision) const {
+        if (!decision.allow_reload || !decision.have_action || decision.last_action_ms != now ||
+            !decision.reloads || decision.reloads > decision.cap || !decision.repeated_tx ||
+            !decision.mcu_moved || !decision.since_ms || decision.since_ms >= now) return false;
+        if (phase != Restored || trigger != RepeatedBeaconLoss || !earlyRxWindow(owner, now) ||
+            !restoredAt || restoredAt < issuedAt || restoredAt > now ||
+            now - restoredAt >= beaconRepeatAfterRegrantMs || liveReleaseAvailable(owner, now) ||
+            releaseRc || !releaseEpoch || releaseEpoch + 1 != owner.grant ||
+            received.primary != owner.scope.channel || received.width != 2) return false;
+        if (visit.deferred || visit.phase != MtkRxRescan::Restored || visit.fromMainWatchdog ||
+            !visit.fromBeaconLoss || !visit.homeOnly || !visit.homeTerminal || visit.command ||
+            visit.proofWindows < 2 || !visit.returnMs || visit.returnMs >= issuedAt ||
+            !visit.owner.sameAssociation(owner) || !visit.owner.grant ||
+            visit.owner.grant >= owner.grant) return false;
+        // The ordinary 2 s burst witness may age out before the second MAIN
+        // sample. Require a burst on this grant, followed by actual silence.
+        return flow.sampled && flow.previousWitness && flow.owner == owner &&
+               flow.heavyBurstAt > issuedAt && flow.heavyBurstAt <= flow.lastDeliveryAt &&
+               flow.lastDeliveryAt <= decision.since_ms && beaconMs > issuedAt &&
+               beaconMs <= decision.since_ms && beaconMs == flow.previous.beaconMs &&
+               flow.previous.ms <= now && now - flow.previous.ms <= 1000;
+    }
+
     void resetExpiryFlow() {
         expiryOwner = {};
         expiryCount = expiryNext = 0;

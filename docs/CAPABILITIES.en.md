@@ -2,11 +2,11 @@
 
 [简体中文](CAPABILITIES.md) · [Project README](../README.en.md)
 
-Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loader `0732E279`. The three public binaries passed local builds and offline tests. Hardware testing of the complete public set is pending. [December 15 field results](FIELD-2026-12-15.en.md) · [Build identities](SOURCE-REPRODUCIBILITY.en.md) · [Hardware compatibility](COMPATIBILITY.en.md)
+Mainline Core `D58FB252` ran the 6 GHz downlink tests with field Native `D0128619`. The public build uses Native `656520E4`. All three public components built and passed offline checks. Hardware validation of the complete set remains open. [December 15 field results](FIELD-2026-12-15.en.md) · [Build identities](SOURCE-REPRODUCIBILITY.en.md) · [Hardware compatibility](COMPATIBILITY.en.md)
 
 | Status | Meaning |
 |---|---|
-| Field combination tested | Mainline Core tested on December 15 with the field Native and Bluetooth loader |
+| Field combination tested | The indicated Core was tested with the field Native |
 | Historical hardware evidence | A recorded earlier build exercised the stated behavior on development hardware |
 | Implemented | The shared source includes the path and hardware coverage is still incomplete |
 | Passed offline tests | Tests of the current source passed. Hardware validation is pending |
@@ -19,9 +19,9 @@ Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loade
 |---|---|---|
 | MT7927 PCIe initialization and firmware load | Historical hardware evidence | Device initialization and firmware loading were exercised on a macOS Tahoe x86_64 development system |
 | Infrastructure station mode | Historical hardware evidence | Scanning, authentication, association, rejoin and data transfer have been exercised. Field tests still saw some network-selection retries and receive stalls |
-| 2.4 GHz | Field combination tested | Two streams at HE20 with WPA2-PSK. Mainline Core received only 176/192 low-load probes. Earlier builds also have pure SAE and WPA2/WPA3 transition-mode records |
-| 5 GHz | Field combination tested | Mainline Core automatically associated at EHT80 with two streams. It selected WPA3-SAE with PMF on a transition-mode AP. Switching back to 5 GHz took about 24 s. Pure SAE and WPA2 were exercised in earlier tests |
-| 6 GHz | Field combination tested | Both endpoints confirmed two streams at EHT160 with WPA3-SAE and PMF. Core `C044BE23` measured 672.6 Mbps up and 881.6 Mbps down in the first 20-second tests. Download reached only 597.5 Mbps on one return. [Longer run and limitations](FIELD-2026-12-15.en.md) |
+| 2.4 GHz | Field combination tested | Two streams at HE20 with WPA2-PSK. Core `C044BE23` received only 176/192 low-load probes. Earlier builds also have pure SAE and WPA2/WPA3 transition-mode records |
+| 5 GHz | Field combination tested | Core `C044BE23` automatically associated at EHT80 with two streams. It selected WPA3-SAE with PMF on a transition-mode AP. Switching back to 5 GHz took about 24 s. Pure SAE and WPA2 were exercised in earlier tests |
+| 6 GHz | Field combination tested | `D58FB252` completed three 90-second downloads on two-stream EHT160 with WPA3-SAE and PMF. Reception continued across the grant deadline. The new recovery path remains unobserved on hardware. [Results](FIELD-2026-12-15.en.md#d58fb252) |
 | 20, 40, 80 and 160 MHz | Implemented | Width selection and fallback paths are present. Hardware records cover 20, 80 and 160 MHz. Individual 40 MHz validation is pending |
 | 2×2 MIMO | Historical hardware evidence | Recorded 5 GHz EHT80 and 6 GHz EHT160 links used two spatial streams |
 | HT, VHT and HE | Implemented | The source includes capability and rate paths for these modes. Historical results include HE20 and HE160 |

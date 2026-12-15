@@ -1156,7 +1156,17 @@ bool MtkWlan::startRxRescan(uint64_t now, const mtk_rxwatch *decision, bool miss
         return false;
     }
     const auto owner = rxRescanOwner();
-    if (!rxRescan.available(owner)) { rxRescanBlock = "already-tried"; return false; }
+    const bool mainHome = !rxRescan.available(owner);
+    if (mainHome && (!decision || chBw != 3 || countryPending || disconnectPending ||
+        deauthPending || switchPending || scanCache.cached || userScanPending || scanCache.waiting ||
+        !homeRenew.allowMainHome(owner, now, rxRescan, rxEchoWatch,
+            __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED), *decision))) {
+        rxRescanBlock = "already-tried";
+        return false;
+    }
+    const uint64_t allowed = sixDiscoveryMask();
+    const bool tryHome = allowed == sixScan.domain && MtkSixScan::permits(allowed, tgtCh);
+    if (mainHome && !tryHome) { rxRescanBlock = "home-domain"; return false; }
 
     // A waiting 2.4 GHz subset never blocks RX recovery: end its ticket with
     // the normal failure before scanStart(true) reuses the partial slot.
@@ -1164,11 +1174,10 @@ bool MtkWlan::startRxRescan(uint64_t now, const mtk_rxwatch *decision, bool miss
 
     // Keep an on-channel recovery probe separate from Native scan requests.
     // A waiting Native request may still attach to the ordinary full sweep.
-    const uint64_t allowed = sixDiscoveryMask();
-    const bool tryHome = allowed == sixScan.domain && MtkSixScan::permits(allowed, tgtCh);
     const bool wanted = scanWanted;
     scanWanted = false;
-    rxRescan.begin(owner, decision, now, rxPackets, leasePeerPackets(), missedBeacons, tryHome);
+    if (mainHome) rxRescan.beginMainHome(owner, *decision, now, rxPackets, leasePeerPackets());
+    else rxRescan.begin(owner, decision, now, rxPackets, leasePeerPackets(), missedBeacons, tryHome);
     if (!scanStart(true)) {
         if (rxRescan.homeOnly) scanWanted = scanWanted || wanted;
         return true;
@@ -1203,7 +1212,7 @@ bool MtkWlan::servicePeerRxWatch(uint64_t now, bool eligible) {
         const bool mayRenew = eligible && (restoredByScan || restoredByRenewal) &&
                               homeRenew.releaseEpoch != grant.epoch;
         const bool mayRenewHeavyLoss = eligible && homeRenew.releaseEpoch != grant.epoch &&
-            homeRenew.canRepeatAfterHeavyBeaconLoss(owner, now);
+            homeRenew.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan);
         const bool mayRecover = expiredSixHome ? !scanRunning && !scanCache.looking && !sixScan.active &&
                                 !sixScan.pending && !homeRenew.waiting() && homeRenew.releaseEpoch != grant.epoch :
                                 mayScan || mayRenew || mayRenewHeavyLoss;
@@ -1440,9 +1449,8 @@ void MtkWlan::stallService() {
         const bool restoredByScan = rxRescan.restoredOn(recoveryOwner);
         const bool restoredByRenewal = homeRenew.canRepeat(recoveryOwner, now);
         const auto retry = restoredByScan ? MtkHomeRenew::AfterScan : MtkHomeRenew::AfterRenewal;
-        // Try one bounded visit before spending a reload. A failed start
-        // falls through; a later freeze on the same attempt cannot be deferred
-        // by this path again. The ordinary monitor remains armed after return.
+        // Preserve the earned reload if the bounded visit cannot start.
+        // A MAIN visit is never eligible to authorize another MAIN visit.
         const bool earlyFive = st == MTK_RXW_IDLE && eligible && tgtRfBand == MTK_RF_5G &&
             decision.watching && !stallFreezeRx && workLoop && workLoop->inGate() &&
             MtkSaeHome::earlyVisit(rxWatch, lmacMib, now, rxData.released, rxMcu.released, txPackets);
@@ -1787,7 +1795,7 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
                             demand == MtkHomeRenew::AfterRenewal || demand == MtkHomeRenew::LostOnReturn;
     const bool parkedOrdinary = scanWanted && scanCache.ordinaryQueueParked(now);
     const bool beaconOwner = demand == MtkHomeRenew::RepeatedBeaconLoss ?
-        h.canRepeatAfterHeavyBeaconLoss(owner, now) : h.canRestoreOnBeaconLoss(owner);
+        h.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan) : h.canRestoreOnBeaconLoss(owner);
     const bool recoverBeacon = beaconDemand && beaconOwner &&
         !rxRescanOwnerBlock(now) && !stallFreezeRx && !scanCache.attached && !scanCache.cached &&
         !scanCache.partialQueueBlocksRecovery() && !scanCache.partial.active &&
@@ -2311,7 +2319,7 @@ void MtkWlan::publishW6() {
                  rxRescan.attempts, unsigned(rxRescan.phase), rxRescan.owner.firmware, rxRescan.owner.attempt,
                  (unsigned long long)rxRescan.owner.grant, rxRescan.owner.token, rxRescan.seq,
                  (unsigned long long)rxRescan.started, (unsigned long long)rxRescan.deadline,
-                 rxRescan.command, rxRescan.proofWindows, rxRescan.fromMainWatchdog ? "main" :
+                 rxRescan.command, rxRescan.proofWindows, rxRescan.fromMainWatchdog ? (rxRescan.homeOnly ? "main-home" : "main") :
                      rxRescan.fromBeaconLoss ? "beacon-loss" : "echo");
         setProperty("MtkRxRescan", status);
     }
