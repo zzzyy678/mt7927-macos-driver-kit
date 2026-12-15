@@ -6,6 +6,7 @@ All notable repository-level changes are recorded here. Component versions are l
 
 ## Unreleased · main
 
+- Recheck a second loss on the same 6 GHz grant after a verified return. Account for TID 0 offload and require matching failed TX groups on 2.4 GHz.
 - On 6 GHz, allow the existing fallback scan to start earlier when bulk delivery briefly resumes after a verified home-channel visit and then both data and beacons disappear again. The retry budget and reload rules are unchanged.
 - Bound the wait for short 2.4 GHz scans while connected on 6 GHz. A failed request returns its own result without expanding into a full scan. Recheck up to three channels for missing Reduced Neighbor Report (RNR) sources.
 - A 5 GHz SAE link can use its single passive visit earlier if MAIN RX stops while TX and MCU progress and the same grant has fresh FIFO overflow evidence. The reload watchdog retains its original settings. A delayed hardware counter can confirm the same event once, within one second, on the next consecutive reply.

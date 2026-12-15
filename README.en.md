@@ -11,7 +11,7 @@ MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64
 >
 > [Mainline changes](CHANGELOG.en.md#unreleased--main) include bounded partial scans, 5 GHz SAE channel recovery and stricter RX checks. [December 15 field results and open tests](docs/FIELD-2026-12-15.en.md)
 >
-> Mainline Core `72EF7590` booted with field Native `D0128619` and Bluetooth loader `0732E279`. The three public binaries passed local builds and offline tests. Hardware testing of the complete public set is pending. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
+> Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loader `0732E279`. The three public binaries passed local builds and offline tests. Hardware testing of the complete public set is pending. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
 
 ## Capabilities and validation
 
@@ -28,7 +28,7 @@ MediaTek MT7927 Wi-Fi 7 and MT6639 / MT7925 Bluetooth driver source for **x86_64
 | AWDL, AirDrop discovery, and Bluetooth RX | Experimental | AWDL interfaces and discovery have been observed on some devices. The Bluetooth RX candidate passes offline tests, with runtime transport still to be verified. |
 | 320 MHz, EHT puncturing, MLO, AirDrop file transfer, and Wi-Fi and Bluetooth sleep/wake recovery | Unimplemented | See the full capability matrix. |
 
-**6 GHz EHT160 · First LAN test** with Core `72EF7590` and the field Native measured **613.2 Mbps up and 651.5 Mbps down** over 20 seconds per direction. Band switching and sustained reception remain under review. [Field retest and limits](docs/FIELD-2026-12-15.en.md) · [Earlier results](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
+**6 GHz EHT160 · First LAN test** with Core `C044BE23` and the field Native measured **672.6 Mbps up and 881.6 Mbps down** over 20 seconds per direction. Band switching and sustained reception remain under review. [Field retest and limits](docs/FIELD-2026-12-15.en.md) · [Earlier results](docs/FIELD-BASELINE-2026-12.md) · [Full capability matrix](docs/CAPABILITIES.en.md)
 
 The upstream Linux MT7927 receive stall is tracked separately. [Linux issue #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 

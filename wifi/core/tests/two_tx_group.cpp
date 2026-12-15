@@ -14,6 +14,17 @@ int main(){
     assert(link.frames==3 && link.failures==2 && link.sentTries==16);
     assert(link.statuses[0]==1 && link.statuses[1]==1 && !link.statuses[2] && link.statuses[3]==1);
     assert(link.failedCount[0]==1 && link.failedCount[15]==1);
+    // Separate status and count bins cannot establish the same group.
+    auto mixed=link;
+    mixed.authorize();
+    mixed.eligible[1]=true;
+    group.header(true);group.observe((1u<<30)|(1u<<28)|(1u<<24));
+    mixed.observeTwo(1,group);
+    mixed.eligible[0]=true;
+    group.header(true);group.observe((1u<<30)|(2u<<28)|(15u<<24));
+    mixed.observeTwo(0,group);
+    assert(!mixed.isolatedStatus(350,200,0,1,false));
+    auto before=link;
     assert(link.isolatedStatus(350,200,0,1,false));
     assert(!link.isolatedStatus(349,200,0,1,false));
     assert(!link.isolatedStatus(350,200,1,1,false));
@@ -24,7 +35,16 @@ int main(){
     assert(!link.isolatedStatus(350,0,0,1,false));
     assert(!link.isolatedStatus(100,200,0,1,false));
     assert(link.isolatedStatus(50,0xffffff9cu,0,1,false));
+    event(0,1,15,true);
+    assert(link.isolatedStatus(350,200,0,1,true));
+    assert(!link.isolatedStatus(350,200,0,2,true));
+    assert(!link.isolatedStatus(350,200,1,1,true));
+    assert(!link.isolatedStatus(349,200,0,1,true));
     ++link.isolated;
+    ++link.isolatedOffload;
+    link.authorize();
+    assert(!link.isolatedOffload && !link.isolatedFailures && !link.isolated);
+    link=before;
     link.eligible[0]=true;link.observeTwo(0,group);link.released(0,group);assert(link.statuses[3]==1);
     link.observeTwo(4,group);
     link.authorize();

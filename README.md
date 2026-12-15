@@ -11,7 +11,7 @@
 >
 > [主线改动](CHANGELOG.md#未发布--main)包括限制部分扫描的等待时间、恢复 5 GHz SAE 工作信道和加强收包检查。[12 月 15 日实测与待验项目](docs/FIELD-2026-12-15.md)
 >
-> 主线 Core `72EF7590` 已搭配现场 Native `D0128619` 和蓝牙加载器 `0732E279` 启动。公开三件套已通过本地构建和离线测试，整套实机验证仍待完成。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
+> 主线 Core `C044BE23` 已搭配现场 Native `D0128619` 和蓝牙加载器 `0732E279` 启动。公开三件套已通过本地构建和离线测试，整套实机验证仍待完成。[构建身份](docs/SOURCE-REPRODUCIBILITY.md)
 
 ## 能力与验证
 
@@ -28,7 +28,7 @@
 | AWDL、AirDrop 发现与蓝牙 RX | 实验 | 有 AWDL 接口和部分设备发现记录。蓝牙 RX 候选已通过离线测试，运行时传输仍待验证。 |
 | 320 MHz、EHT 打孔、MLO、AirDrop 文件传输、Wi-Fi 和蓝牙睡眠唤醒恢复 | 未实现 | 详见完整能力表。 |
 
-**6 GHz EHT160 内网首测**使用 Core `72EF7590` 和现场 Native，每方向 20 秒，**上行 613.2 Mbps、下行 651.5 Mbps**。切换耗时与持续收包仍待验证。[实机复验与限制](docs/FIELD-2026-12-15.md) · [历史记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
+**6 GHz EHT160 内网首测**使用 Core `C044BE23` 和现场 Native，每方向 20 秒，**上行 672.6 Mbps、下行 881.6 Mbps**。切换耗时与持续收包仍待验证。[实机复验与限制](docs/FIELD-2026-12-15.md) · [历史记录](docs/FIELD-BASELINE-2026-12.md) · [完整能力表](docs/CAPABILITIES.md)
 
 Linux 上游的 MT7927 停收问题单独跟踪。[Linux 工单 #112](https://github.com/jetm/mediatek-mt7927-dkms/issues/112)
 

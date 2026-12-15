@@ -62,8 +62,21 @@ struct MtkRxRescan {
                    current == owner && witnessedBurstAt != 0;
         }
 
-        bool liveLossSampleDue(uint64_t now) const {
+        // After a proven home-channel return, a second outage can arrive
+        // while TCP is still carrying a large burst. Require a fresh burst,
+        // at least four missed beacon intervals and two silent 100 ms slots.
+        // observe() still requires independent MCU progress and a live grant.
+        bool postVisitGap(uint64_t now, bool returned) const {
+            const uint64_t tu = previous.beaconTu;
+            return returned && tu && tu <= 150 && previous.beaconMs && now >= previous.beaconMs &&
+                   heavyBurstAt && now >= heavyBurstAt && now-heavyBurstAt <= 1000 &&
+                   lastDeliveryAt && now >= lastDeliveryAt && now-lastDeliveryAt >= 200 &&
+                   now-previous.beaconMs >= (4*tu*1024+999)/1000;
+        }
+
+        bool liveLossSampleDue(uint64_t now, bool returned = false) const {
             const uint64_t beaconUs = uint64_t(previous.beaconTu) * 1024;
+            if (now > previous.ms && postVisitGap(now,returned)) return true;
             return now > previous.ms && heavyBurstAt && now - heavyBurstAt <= heavyBurstAgeMs &&
                    beaconUs && previous.beaconTu <= 150 && previous.beaconMs &&
                    now - lastDeliveryAt >= earlyQuietMs &&
@@ -75,7 +88,7 @@ struct MtkRxRescan {
         }
 
         Trigger observe(const Owner &current, const Sample &sample, bool mayStart, bool expiredHome = false,
-                        bool witnessHome = false, bool earlierLiveLoss = false) {
+                        bool witnessHome = false, bool earlierLiveLoss = false, bool returned = false) {
             // Renewal cooldown gates recovery, while the verified home radio
             // can still establish a fresh beacon and peer-data history.
             const bool mayWitness = mayStart || witnessHome;
@@ -134,7 +147,8 @@ struct MtkRxRescan {
             // The MCU must advance during the peer-data gap. It can go a
             // short interval without another completion after doing so.
             const bool earlyLoss = busyLoss && earlierLiveLoss && mcuProgressDuringGap(sample.ms);
-            const uint64_t quietMs = earlyLoss ? earlyQuietMs : busyLoss ? 450 : 1000;
+            const bool secondLoss = earlyLoss && postVisitGap(sample.ms, returned);
+            const uint64_t quietMs = secondLoss ? 200 : earlyLoss ? earlyQuietMs : busyLoss ? 450 : 1000;
             const unsigned missedBeacons = earlyLoss ? earlyMissedBeacons : busyLoss ? 4 : 12;
             if (mayStart && witnessedBurstAt && !received && sample.beaconMs == old.beaconMs &&
                 sample.ms - lastDeliveryAt >= quietMs &&
@@ -221,6 +235,12 @@ struct MtkRxRescan {
 
     bool restoredOn(const Owner &candidate) const {
         return !deferred && phase == Restored && owner == candidate;
+    }
+
+    bool recentHome(const Owner &current, uint64_t now) const {
+        return restoredOn(current) && !fromMainWatchdog && fromBeaconLoss && homeOnly &&
+               homeTerminal && proofWindows >= 2 && returnMs && now >= returnMs &&
+               now-returnMs <= 10000;
     }
 
     void begin(const Owner &candidate, const mtk_rxwatch *decision, uint64_t now,

@@ -1223,7 +1223,8 @@ bool MtkWlan::servicePeerRxWatch(uint64_t now, bool eligible) {
                              (scanCache.subsetQueueHoldsWanted() && !scanCache.waiting && !userScanPending))));
         const auto trigger = rxEchoWatch.observe(owner, sample, mayRecover && atHome, expiredSixHome,
                                                  !expiredSixHome && atHome && (eligible || waitingForData),
-                                                 availableForEarlierRecovery);
+                                                 availableForEarlierRecovery,
+                                                 mayRenew && rxRescan.recentHome(owner,now));
         if (mayRecover && trigger != MtkRxRescan::EchoWatch::None) {
             const bool heavyLoss = trigger == MtkRxRescan::EchoWatch::HeavyBeaconLoss;
             const bool beaconLoss = heavyLoss || trigger == MtkRxRescan::EchoWatch::BeaconLoss;
@@ -1313,8 +1314,8 @@ void MtkWlan::stallService() {
             const bool regularSample = ticks % 200 == 0;
             // Observe the next qualified loss on a 100-ms boundary. Leave
             // ordinary burst and lease sampling on their existing cadence.
-            if (!regularSample && !rxEchoWatch.liveLossSampleDue(now)) return;
             const auto owner = rxRescanOwner();
+            if (!regularSample && !rxEchoWatch.liveLossSampleDue(now, rxRescan.recentHome(owner,now))) return;
             const bool earlyRenew = homeRenew.earlyRxWindow(owner, now);
             const bool fastWatch = rxEchoWatch.fastPollEligible(
                 owner, rxWatchOn && rxRescanOn && !reloadInProgress && !rxRescan.deferred,
@@ -2534,6 +2535,7 @@ void MtkWlan::publishW6() {
                  s[0],s[1],s[2],s[3],linkTx.sentTries,f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7],
                  f[8],f[9],f[10],f[11],f[12],f[13],f[14],f[15]);
         setNum("MtkTwoIsolatedStatus",linkTx.isolated);
+        setNum("MtkTwoIsolatedOffload",linkTx.isolatedOffload);
         setProperty("MtkTwoTxFree",two);
     }
     setNum("MtkW6TxCapped", txCapped);
@@ -4123,6 +4125,7 @@ int MtkWlan::txFrame(const uint8_t *eh, uint32_t len, mbuf_t m, const uint8_t *b
         linkTx.isolatedStatus(ticks, lastTxTick, txInFlight, txBaState, txAmsduGrant.tid0)) {
         sample = true;
         ++linkTx.isolated;
+        if (txAmsduGrant.tid0) ++linkTx.isolatedOffload;
     }
     // Only pace ordinary status requests on an established RF3 two-stream
     // aggregation session. Explicit probes and fixed rates keep their cadence.

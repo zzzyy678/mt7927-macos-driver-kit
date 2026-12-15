@@ -39,25 +39,27 @@ struct MtkLinkTx {
     // TX_FREE describes one status group, not every constituent MSDU.
     // These are raw firmware fields; not an ACK counter or an on-air trace.
     uint32_t statuses[4]{}, failedCount[16]{}, sentTries = 0;
-    // Use the existing per-frame status path for isolated 2.4 GHz
-    // unicast while a BA request has no agreement. Keep rate adaptation
-    // and the normal retry limit. Count requests, never inferred ACKs.
-    uint32_t isolated = 0;
+    // BA_OFFLOAD may own TID 0 even while the host is still waiting
+    // for ADDBA. Use the normal sampled MPDU path only after repeated
+    // failures in that case. Never change the agreement or the rate.
+    uint32_t isolated = 0, isolatedOffload = 0, isolatedFailures = 0;
     bool isolatedStatus(uint32_t now, uint32_t last, uint32_t inFlight,
                         uint8_t ba, bool offloaded) const {
-        return ba == 1 && !offloaded && !inFlight && last && uint32_t(now-last) >= 150 &&
-               uint32_t(now-last) < 0x80000000u && failures && failedCount[15] && statuses[1];
+        const unsigned threshold = offloaded ? 2u : 1u;
+        return ba == 1 && !inFlight && last && uint32_t(now-last) >= 150 &&
+               uint32_t(now-last) < 0x80000000u && isolatedFailures >= threshold;
     }
     void observeTwo(unsigned slot, const MtkLinkTxGroup &group) {
         if (slot>=Slots || !eligible[slot] || !group.pending || !group.peer) return;
         ++statuses[group.rawStatus & 3];
         sentTries += group.tries;
         if (group.failed) ++failedCount[group.tries & 15];
+        if (group.failed && group.rawStatus == 1 && group.tries == 15) ++isolatedFailures;
     }
 
     void authorize() {
         for (bool &slot : eligible) slot = false;
-        isolated = 0;
+        isolated = isolatedOffload = isolatedFailures = 0;
         frames = failures = sentTries = 0;
         for (auto &x: statuses) x=0;
         for (auto &x: failedCount) x=0;

@@ -2,7 +2,7 @@
 
 [简体中文](CAPABILITIES.md) · [Project README](../README.en.md)
 
-Mainline Core `72EF7590` booted with field Native `D0128619` and Bluetooth loader `0732E279`. The three public binaries passed local builds and offline tests. Hardware testing of the complete public set is pending. [December 15 field results](FIELD-2026-12-15.en.md) · [Build identities](SOURCE-REPRODUCIBILITY.en.md) · [Hardware compatibility](COMPATIBILITY.en.md)
+Mainline Core `C044BE23` booted with field Native `D0128619` and Bluetooth loader `0732E279`. The three public binaries passed local builds and offline tests. Hardware testing of the complete public set is pending. [December 15 field results](FIELD-2026-12-15.en.md) · [Build identities](SOURCE-REPRODUCIBILITY.en.md) · [Hardware compatibility](COMPATIBILITY.en.md)
 
 | Status | Meaning |
 |---|---|
@@ -20,7 +20,7 @@ Mainline Core `72EF7590` booted with field Native `D0128619` and Bluetooth loade
 | Infrastructure station mode | Historical hardware evidence | Scanning, authentication, association, rejoin and data transfer have been exercised. Field tests still saw some network-selection retries and receive stalls |
 | 2.4 GHz | Historical hardware evidence | The December rollback reference exercised WPA2-PSK and two streams at HE20. Earlier builds also have pure SAE and WPA2/WPA3 transition-mode records |
 | 5 GHz | Historical hardware evidence | The December rollback reference automatically associated at EHT80 with two streams. It selected WPA3-SAE with PMF on a transition-mode AP. Pure SAE and WPA2 were exercised in earlier tests |
-| 6 GHz | Field Core with field Native | Both endpoints confirmed two streams at EHT160 with WPA3-SAE and PMF. Core `72EF7590` measured 613.2 Mbps up and 651.5 Mbps down in the first 20-second tests. [Longer run and limitations](FIELD-2026-12-15.en.md) |
+| 6 GHz | Field Core with field Native | Both endpoints confirmed two streams at EHT160 with WPA3-SAE and PMF. Core `C044BE23` measured 672.6 Mbps up and 881.6 Mbps down in the first 20-second tests. [Longer run and limitations](FIELD-2026-12-15.en.md) |
 | 20, 40, 80 and 160 MHz | Implemented | Width selection and fallback paths are present. Hardware records cover 20, 80 and 160 MHz. Individual 40 MHz validation is pending |
 | 2×2 MIMO | Historical hardware evidence | Recorded 5 GHz EHT80 and 6 GHz EHT160 links used two spatial streams |
 | HT, VHT and HE | Implemented | The source includes capability and rate paths for these modes. Historical results include HE20 and HE160 |

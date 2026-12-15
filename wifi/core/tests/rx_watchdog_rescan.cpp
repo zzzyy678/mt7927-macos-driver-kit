@@ -521,6 +521,42 @@ int main() {
     assert(noMcu.observe(owner, earlyQuiet, true, false, true, true) == EchoWatch::None);
     assert(!noMcu.mcuProgressDuringGap(earlyQuiet.ms));
 
+    // Replay the relative timing of the second outage. At 320 ms of
+    // silence, the station had missed 551 ms of beacons. Evaluate the
+    // preceding eligible tick with synthetic counters and a 100 TU beacon.
+    MtkRxRescan proof{};
+    proof.begin(owner,nullptr,843341,5,5,true,true);
+    proof.seq=114;
+    proof.complete(114,843538,true,8,8,true);
+    proof.observe(844453,true,900,900,844411,103);
+    assert(!proof.recentHome(owner,844453));
+    proof.observe(845456,true,1900,1900,845439,103);
+    proof.deferred=false;
+    assert(proof.recentHome(owner,849875));
+    assert(!proof.recentHome(groupRekeyed,849875) && !proof.recentHome(owner,853539));
+    auto full=proof; full.homeOnly=false; assert(!full.recentHome(owner,849875));
+    EchoWatch recurrence{};
+    EchoWatch::Sample onset{849261,1000,1000,20,1000,0,4,843342,849224,100,3};
+    assert(recurrence.observe(owner,onset,true)==EchoWatch::None);
+    auto advance=onset;
+    advance.ms=849661;advance.beaconMs=849430;advance.mcu++;
+    advance.delivered+=1000;advance.peer+=1000;advance.wide+=1000;advance.acked+=8;
+    assert(recurrence.observe(owner,advance,true)==EchoWatch::None);
+    assert(!recurrence.liveLossSampleDue(849860,true));
+    assert(!recurrence.liveLossSampleDue(849875,false));
+    assert(recurrence.liveLossSampleDue(849875,true));
+    for (int i=0;i<11;++i) {
+        auto trial=recurrence;
+        auto gap=advance; gap.ms=849875; gap.mcu++;
+        if (i==1) gap.mcu--;
+        if (i==2) gap.beaconMs=gap.ms-5;
+        if (i==3) ++gap.delivered;
+        if (i==4) ++gap.peer;
+        if (i==5) ++gap.scanStart;
+        if (i==6) ++gap.survey;
+        assert(trial.observe(i==7?later:owner,gap,i!=8,false,true,i!=9,i!=10)==
+               (i==0 ? EchoWatch::HeavyBeaconLoss : EchoWatch::None));
+    }
     auto trailingBeacon = heavyWatch;
     auto stalled = heavy;
     stalled.ms += 400;
