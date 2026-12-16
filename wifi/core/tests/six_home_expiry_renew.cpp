@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstring>
 #include <cstdint>
 #include "MtkHomeRenew.hpp"
 
@@ -78,7 +79,7 @@ static void repeatMainHome() {
             case 8: v.command = -11; break;
             case 9: v.deferred = true; break;
             case 10: ++r.received.token; break;
-            case 11: r.trigger = MtkHomeRenew::AfterScan; break;
+            case 11: r.trigger = MtkHomeRenew::Peer; break;
             case 12: r.liveReleaseTimes[r.nextLiveRelease] = 0; break;
             case 13: f.heavyBurstAt = r.issuedAt; break;
             case 14: f.lastDeliveryAt = now; break;
@@ -257,11 +258,30 @@ int main() {
         h.phase=MtkHomeRenew::Restored;
         h.sixOwner=next; h.restoredAt=1272050; h.releaseEpoch=100;
         h.noteLiveRelease(prior,1271257);
-        assert(!h.canRepeatAfterHeavyBeaconLoss(next,1283809));
-        assert(!h.canRepeatAfterHeavyBeaconLoss(next,1282049,&visit));
-        assert(h.canRepeatAfterHeavyBeaconLoss(next,1282050,&visit));
-        assert(h.canRepeatAfterHeavyBeaconLoss(next,1283809,&visit));
+        // New 3-10 s early window: require post-restore heavy + tail delivery.
+        // 1275050 is exactly restoredAt+3000.
+        {
+            const char *why = nullptr;
+            assert(!h.canRepeatAfterHeavyBeaconLoss(next,1275049,&visit,1275000,1274900,&why)); // <3 s
+            assert(why && !std::strcmp(why, "cooldown"));
+            assert(h.canRepeatAfterHeavyBeaconLoss(next,1275050,&visit,1275000,1274900)); // heavy 1274900, tail 1275000
+            assert(!h.canRepeatAfterHeavyBeaconLoss(next,1275050,&visit,1275000,0,&why)); // no heavy (64-511 pkts only)
+            assert(why && !std::strcmp(why, "after-no-heavy"));
+            assert(!h.canRepeatAfterHeavyBeaconLoss(next,1275050,&visit,1275000,1275000,&why)); // heavy==delivery, no tail
+            assert(why && !std::strcmp(why, "after-no-tail"));
+            assert(!h.canRepeatAfterHeavyBeaconLoss(next,1275050,&visit,1275100,1274900,&why)); // future delivery
+            assert(why && !std::strcmp(why, "after-no-traffic"));
+            assert(!h.canRepeatAfterHeavyBeaconLoss(next,1275050,&visit,0,1274900,&why)); // zero delivery
+            assert(why && !std::strcmp(why, "after-no-traffic"));
+            assert(!h.canRepeatAfterHeavyBeaconLoss(next,1275050,&visit,1275000,1272000,&why)); // heavy before restore
+            assert(why && !std::strcmp(why, "after-no-heavy"));
+        }
+        // Original 10 s after-scan rule preserved: 781d restoredAt=1272050,
+        // heavy=delivery=1282849 (no tail), t=1283809 (>10 s) must still allow
+        // the old HeavyBeaconLoss.
         assert(!h.canRepeat(next,1283809)); // general 30 s rule remains unchanged
+        assert(h.canRepeatAfterHeavyBeaconLoss(next,1283809,&visit));
+        assert(h.canRepeatAfterHeavyBeaconLoss(next,1283809,&visit,1282849,1282849));
         for (int i=0;i<16;++i) {
             auto a=h; auto v=visit; auto o=next;
             switch(i) {
@@ -282,10 +302,10 @@ int main() {
               case 14: v.fromBeaconLoss=false; break;
               case 15: v.phase=MtkRxRescan::NoRx; break;
             }
-            assert(!a.canRepeatAfterHeavyBeaconLoss(o,1283809,&v));
+            assert(!a.canRepeatAfterHeavyBeaconLoss(o,1283809,&v,1282849,1282849));
         }
-        // Synthetic counts, field timing. First eligible poll after the
-        // last delivery can use the normal four-beacon / 450 ms rule.
+        // Synthetic counts, field timing. 781d heavy=delivery=1282849 (no tail);
+        // after the old 10 s window, t=1283809 must still return HeavyBeaconLoss.
         using W=MtkRxRescan::EchoWatch;
         W w{};
         W::Sample t{1282635,1000,1000,10,1000,0,4,938391,1282616,100,1};
@@ -293,11 +313,10 @@ int main() {
         t.ms=1282849; t.beaconMs=1282719; t.peer+=700; t.wide+=700;
         t.delivered+=700; t.acked+=5; ++t.mcu;
         assert(w.observe(next,t,true)==W::None);
-        t.ms=1283062; t.peer+=10; t.delivered+=10;
-        assert(w.observe(next,t,true)==W::None);
+        // No 1283062 tail receipt: heavy == last delivery == 1282849.
         auto original=w; t.ms=1283809;
-        assert(original.observe(next,t,h.canRepeatAfterHeavyBeaconLoss(next,t.ms),false,true,true)==W::None);
-        assert(w.observe(next,t,h.canRepeatAfterHeavyBeaconLoss(next,t.ms,&visit),false,true,true)==W::HeavyBeaconLoss);
+        assert(original.observe(next,t,h.canRepeatAfterHeavyBeaconLoss(next,t.ms,0,1282849,1282849),false,true,true)==W::None);
+        assert(w.observe(next,t,h.canRepeatAfterHeavyBeaconLoss(next,t.ms,&visit,1282849,1282849),false,true,true)==W::HeavyBeaconLoss);
         assert(!w.usedEarlyThreshold);
     }
     renew.markExpiryAttempt(owner.grant);

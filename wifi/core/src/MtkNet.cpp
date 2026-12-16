@@ -109,7 +109,14 @@ bool MtkWlan::txSlotReady(bool force) {
     if (saeKeys.rekey && saeKeys.phase == MTK_SAE_KEYS_M4_TX) return false;
     if (tgtRfBand == MTK_RF_6G && (!sixPowerVerified || !sixRadioReady())) return false;
     uint16_t next = (uint16_t)((txData.head + 1) % txData.n);
-    if (next == (rawRead(txData.regs + 12) & 0xffff)) { txRingFull++; return false; }
+    // Reuse this already-required DMA-index read for TX flight evidence. No
+    // additional MMIO/timestamp/lock/allocation and no tick-side read.
+    const uint16_t dmaTail = (uint16_t)(rawRead(txData.regs + 12) & 0xffff);
+    if (rxFlight.w.active) {
+        const bool busy = txData.head < txData.n && txData.n <= MTK_TX_RING_SLOTS && txBusy[txData.head];
+        rxFlight.txObserve(ticks, txData.n, txData.head, dmaTail, busy, txInFlight);
+    }
+    if (next == dmaTail) { txRingFull++; return false; }
     // Below the configured threshold no eligibility calculation is needed.
     const uint32_t configured = txBaState == 2 ? txCapBa : txCapNoBa;
     if (!force && txInFlight >= configured && txInFlight >= effectiveTxInflightCap()) {
@@ -431,6 +438,16 @@ void MtkWlan::txFree(const uint8_t *p, uint32_t len) {
                 if (id >= txData.n) continue;
                 if (tgtRfBand==MTK_RF_2G && joinState==5 && linkUp && portOpen && txBusy[id])
                     linkTx.observeTwo(id,linkGroup);
+                // A header may cover several tokens. Consume the first eligible
+                // AP data slot only, before released() clears the pending bit.
+                if (linkGroup.failed && linkGroup.pending && tgtRfBand == MTK_RF_6G &&
+                    joinState == 5 && linkUp && portOpen && txBusy[id] && linkTx.eligible[id]) {
+                    const uint8_t flags = unsigned(rocHeld) | (unsigned(scanRunning) << 1) |
+                        (unsigned(joinRocPending) << 2) | (unsigned(awdlRocHeld) << 3) |
+                        (unsigned(homeRenew.waiting()) << 4) | (unsigned(joinParkGrant.granted) << 5);
+                    linkTx.observeSix(id, linkGroup, linkTx.sixFirst.status ? 0 : uint32_t(ioNowMs()),
+                                      uint32_t(joinParkGrant.epoch), flags);
+                }
                 linkTx.released(id, linkGroup);
 #if defined(KERNEL) || defined(MTK_GATEWAY_ECHO_HOST)
                 if (txBusy[id] && int(id) != saeM4.slot && gatewayEcho.pending(id)) {
@@ -1141,7 +1158,7 @@ bool MtkWlan::startRxRescan(uint64_t now, const mtk_rxwatch *decision, bool miss
         return false;
     }
     if (scanRunning || scanCache.looking || scanCache.attached) { rxRescanBlock = "scan-owner"; return false; }
-    if (scanCache.partialQueueBlocksRecovery() || scanCache.partial.active ||
+    if (recoveryQueueBlocked(now) || scanCache.partial.active ||
         scanCache.forced != scanCache.forceAssigned) {
         rxRescanBlock = "scan-ticket";
         return false;
@@ -1157,20 +1174,48 @@ bool MtkWlan::startRxRescan(uint64_t now, const mtk_rxwatch *decision, bool miss
     }
     const auto owner = rxRescanOwner();
     const bool mainHome = !rxRescan.available(owner);
-    if (mainHome && (!decision || chBw != 3 || countryPending || disconnectPending ||
-        deauthPending || switchPending || scanCache.cached || userScanPending || scanCache.waiting ||
-        !homeRenew.allowMainHome(owner, now, rxRescan, rxEchoWatch,
-            __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED), *decision))) {
-        rxRescanBlock = "already-tried";
-        return false;
+    if (mainHome) {
+        const char *why = "admit";
+        bool ok = true;
+        if (!decision) { why = "no-decision"; ok = false; }
+        else if (chBw != 3) { why = "bw"; ok = false; }
+        else if (countryPending || disconnectPending || deauthPending || switchPending) { why = "pending"; ok = false; }
+        else if (scanCache.cached) { why = "cache"; ok = false; }
+        else if (userScanPending) { why = "user-scan"; ok = false; }
+        else if (scanCache.waiting) { why = "waiting"; ok = false; }
+        else {
+            const char *deny = nullptr;
+            if (!homeRenew.allowMainHome(owner, now, rxRescan, rxEchoWatch,
+                    __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED), *decision, &deny)) {
+                why = deny ? deny : "policy";
+                ok = false;
+            }
+        }
+        char gate[64];
+        snprintf(gate, sizeof(gate), ok ? "admit" : "deny %s", why);
+        setProperty("MtkMainHomeGate", gate);
+        if (!ok) { rxRescanBlock = "already-tried"; return false; }
     }
     const uint64_t allowed = sixDiscoveryMask();
     const bool tryHome = allowed == sixScan.domain && MtkSixScan::permits(allowed, tgtCh);
-    if (mainHome && !tryHome) { rxRescanBlock = "home-domain"; return false; }
+    if (mainHome && !tryHome) {
+        setProperty("MtkMainHomeGate", "deny domain");
+        rxRescanBlock = "home-domain";
+        return false;
+    }
 
     // A waiting 2.4 GHz subset never blocks RX recovery: end its ticket with
     // the normal failure before scanStart(true) reuses the partial slot.
     endQueuedSubsetForRecovery();
+    // A sole never-started named queue was let through by recoveryQueueBlocked.
+    // Cancel it with this same time sample; if the pre-commit recheck fails,
+    // abort so the queued ticket is not wiped/reused by scanStart(true).
+    const bool namedQueued = scanCache.partial.queued && scanCache.partial.named.count &&
+                             !scanCache.partial.queuedSubset;
+    if (namedQueued && !endQueuedNamedForRecovery(now)) {
+        rxRescanBlock = "scan-ticket";
+        return false;
+    }
 
     // Keep an on-channel recovery probe separate from Native scan requests.
     // A waiting Native request may still attach to the ordinary full sweep.
@@ -1189,11 +1234,95 @@ bool MtkWlan::startRxRescan(uint64_t now, const mtk_rxwatch *decision, bool miss
     return !sameOwner || rxRescan.delivered(rxPackets, leasePeerPackets());
 }
 
+enum : uint8_t {
+    LR_ACT_NONE = 0, LR_ACT_PLAN = 1, LR_ACT_HOME_FIRST = 2, LR_ACT_RENEW_REPEATED = 3,
+    LR_ACT_RENEW_BEACON = 4, LR_ACT_HOME_VISIT = 5, LR_ACT_AFTER_SCAN = 6, LR_ACT_AFTER_RENEWAL = 7,
+};
+enum : uint8_t {
+    LR_RES_READY = 0, LR_RES_REQUESTED = 1, LR_RES_COMMITTED = 2, LR_RES_FAILED = 3, LR_RES_REJECTED = 4,
+    LR_RES_COOLDOWN = 5, LR_RES_AFTER_NO_TRAFFIC = 6, LR_RES_AFTER_NO_HEAVY = 7, LR_RES_AFTER_NO_TAIL = 8,
+    LR_RES_RELEASE_BUDGET = 9, LR_RES_TRIGGER = 10, LR_RES_NO_RECOVER = 11, LR_RES_NO_SCAN = 12,
+    LR_RES_STATE = 13, LR_RES_POLICY = 14, LR_RES_NO_LOSS = 15, LR_RES_BLOCKED = 16, LR_RES_OTHER = 17,
+    LR_RES_EXPIRED = 18, LR_RES_AFTER_NO_CADENCE = 19, LR_RES_AFTER_NO_WITNESS = 20,
+};
+static const char *lossActionName(uint8_t a) {
+    switch (a) {
+    case LR_ACT_PLAN: return "plan";
+    case LR_ACT_HOME_FIRST: return "home-first";
+    case LR_ACT_RENEW_REPEATED: return "renew-repeated";
+    case LR_ACT_RENEW_BEACON: return "renew-beacon";
+    case LR_ACT_HOME_VISIT: return "home-visit";
+    case LR_ACT_AFTER_SCAN: return "after-scan";
+    case LR_ACT_AFTER_RENEWAL: return "after-renewal";
+    default: return "none";
+    }
+}
+static const char *lossResultName(uint8_t r) {
+    switch (r) {
+    case LR_RES_READY: return "ready";
+    case LR_RES_REQUESTED: return "requested";
+    case LR_RES_COMMITTED: return "committed";
+    case LR_RES_FAILED: return "failed";
+    case LR_RES_REJECTED: return "rejected";
+    case LR_RES_COOLDOWN: return "cooldown";
+    case LR_RES_AFTER_NO_TRAFFIC: return "after-no-traffic";
+    case LR_RES_AFTER_NO_HEAVY: return "after-no-heavy";
+    case LR_RES_AFTER_NO_TAIL: return "after-no-tail";
+    case LR_RES_RELEASE_BUDGET: return "release-budget";
+    case LR_RES_TRIGGER: return "trigger";
+    case LR_RES_NO_RECOVER: return "no-recover";
+    case LR_RES_NO_SCAN: return "no-scan";
+    case LR_RES_STATE: return "state";
+    case LR_RES_POLICY: return "policy";
+    case LR_RES_NO_LOSS: return "no-loss";
+    case LR_RES_BLOCKED: return "blocked";
+    case LR_RES_EXPIRED: return "expired";
+    case LR_RES_AFTER_NO_CADENCE: return "after-no-cadence";
+    case LR_RES_AFTER_NO_WITNESS: return "after-no-witness";
+    default: return "other";
+    }
+}
+static uint8_t lossResultCode(const char *why) {
+    if (!why) return LR_RES_OTHER;
+    if (!strcmp(why, "ok") || !strcmp(why, "ready")) return LR_RES_READY;
+    if (!strcmp(why, "cooldown")) return LR_RES_COOLDOWN;
+    if (!strcmp(why, "after-no-traffic")) return LR_RES_AFTER_NO_TRAFFIC;
+    if (!strcmp(why, "after-no-heavy")) return LR_RES_AFTER_NO_HEAVY;
+    if (!strcmp(why, "after-no-tail")) return LR_RES_AFTER_NO_TAIL;
+    if (!strcmp(why, "release-budget")) return LR_RES_RELEASE_BUDGET;
+    if (!strcmp(why, "trigger")) return LR_RES_TRIGGER;
+    if (!strcmp(why, "no-recover")) return LR_RES_NO_RECOVER;
+    if (!strcmp(why, "no-scan-attempt") || !strcmp(why, "no-repeat")) return LR_RES_NO_SCAN;
+    if (!strcmp(why, "state") || !strcmp(why, "phase")) return LR_RES_STATE;
+    if (!strcmp(why, "policy")) return LR_RES_POLICY;
+    if (!strcmp(why, "no-loss")) return LR_RES_NO_LOSS;
+    if (!strcmp(why, "blocked")) return LR_RES_BLOCKED;
+    if (!strcmp(why, "expired")) return LR_RES_EXPIRED;
+    if (!strcmp(why, "after-no-cadence")) return LR_RES_AFTER_NO_CADENCE;
+    if (!strcmp(why, "after-no-witness")) return LR_RES_AFTER_NO_WITNESS;
+    return LR_RES_OTHER;
+}
+static const char *homeDemandName(MtkHomeRenew::Demand demand) {
+    switch (demand) {
+    case MtkHomeRenew::AfterScan: return "after-scan";
+    case MtkHomeRenew::AfterRenewal: return "after-renewal";
+    case MtkHomeRenew::Peer: return "peer";
+    case MtkHomeRenew::ExpiredBulk: return "expired-bulk";
+    case MtkHomeRenew::LeaseExpiry: return "lease-expiry";
+    case MtkHomeRenew::IdleLeaseExpiry: return "idle-lease-expiry";
+    case MtkHomeRenew::LostOnReturn: return "lost-on-return";
+    case MtkHomeRenew::RepeatedBeaconLoss: return "repeated-beacon-loss";
+    case MtkHomeRenew::BeaconLoss: return "beacon-loss";
+    default: return "main";
+    }
+}
+
 bool MtkWlan::servicePeerRxWatch(uint64_t now, bool eligible) {
     // MAIN can release background descriptors while traffic from the AP
     // is missing. Check for loss of previously observed home beacons as
     // well as application delivery before taking the live recovery path.
     const auto &grant = joinParkGrant;
+    const bool sixEht160 = tgtRfBand == MTK_RF_6G && wantSae && ehtActive && he160Active && chBw == 3;
     const bool expiredSixHome = rocHeld && !joinRocPending && !parkAwaitRx && !parkRelAtMs &&
                                 grant.rfBand == MTK_RF_6G && !grant.bss && grant.granted && now >= grant.deadline &&
                                 grant.lastConfirmed.epoch == grant.epoch && grant.lastConfirmed.token == joinRocTok &&
@@ -1212,15 +1341,35 @@ bool MtkWlan::servicePeerRxWatch(uint64_t now, bool eligible) {
         const bool mayRenew = eligible && (restoredByScan || restoredByRenewal) &&
                               homeRenew.releaseEpoch != grant.epoch;
         const bool mayRenewHeavyLoss = eligible && homeRenew.releaseEpoch != grant.epoch &&
-            homeRenew.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan);
-        const bool mayRecover = expiredSixHome ? !scanRunning && !scanCache.looking && !sixScan.active &&
-                                !sixScan.pending && !homeRenew.waiting() && homeRenew.releaseEpoch != grant.epoch :
-                                mayScan || mayRenew || mayRenewHeavyLoss;
+            homeRenew.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan, rxEchoWatch.lastDeliveryAt,
+                                                    rxEchoWatch.lastHeavyBurstAt);
+        const bool grantAliveNow = now < grant.deadline;
         // An exact grant can receive beacons before the first IP packet closes WaitData.
         // Collect that cadence now. All actions below still require a recovery-eligible link.
         const bool waitingForData = !scanRunning && homeRenew.phase == MtkHomeRenew::WaitData &&
                                     homeRenew.earlyRxWindow(owner, now);
         const bool atHome = !scanRunning && !scanCache.looking && !sixScan.pending && !sixScan.active;
+        // Idle-lease-expiry renewals keep phase Idle. Record real strong
+        // delivery only on a valid at-home monitor tick: never from beacons
+        // alone and never from stale flow on an off-home/unavailable tick.
+        // The first proof time stays fixed for the 5 s recovery cooldown.
+        if (atHome && eligible)
+            homeRenew.noteIdleDataRestored(owner, now, rxEchoWatch, grantAliveNow, nullptr);
+        const bool witnessHome = !expiredSixHome && atHome && (eligible || waitingForData);
+        // Pre-observe flow with the same previousWitness observe() will report:
+        // the transient submit gate must hold an armed witness, not consume it.
+        MtkRxRescan::EchoWatch gateFlow = rxEchoWatch;
+        gateFlow.previousWitness = gateFlow.previousWitness || witnessHome;
+        const bool idleEvidence = homeRenew.idleBeaconRecoveryEvidence(owner, now, gateFlow,
+                                                                      grantAliveNow);
+        const bool idleTarget = MtkHomeRenew::idleRecoveryOnly(
+            eligible, expiredSixHome, mayScan, mayRenew, grantAliveNow, homeRenew.trigger,
+            homeRenew.idleDataRestoredOn(owner), idleEvidence);
+        const bool followTarget = eligible && !expiredSixHome && !mayScan && !mayRenew &&
+            homeRenew.idleFollowEvidence(owner, now, rxRescan, gateFlow, grantAliveNow);
+        const bool mayRecover = expiredSixHome ? !scanRunning && !scanCache.looking && !sixScan.active &&
+                                !sixScan.pending && !homeRenew.waiting() && homeRenew.releaseEpoch != grant.epoch :
+                                mayScan || mayRenew || mayRenewHeavyLoss || idleTarget || followTarget;
         const bool liveRenewalReady = mayRenewHeavyLoss || (mayRenew && homeRenew.liveReleaseAvailable(owner, now));
         const bool availableForEarlierRecovery = atHome && (mayScan || liveRenewalReady) && !homeRenew.waiting() &&
             homeRenew.releaseEpoch != grant.epoch && !scanCache.attached && !scanCache.cached &&
@@ -1230,10 +1379,180 @@ bool MtkWlan::servicePeerRxWatch(uint64_t now, bool eligible) {
             ((!scanWanted && !scanCache.waiting && !userScanPending) ||
              (scanWanted && (scanCache.ordinaryQueueParked(now) ||
                              (scanCache.subsetQueueHoldsWanted() && !scanCache.waiting && !userScanPending))));
-        const auto trigger = rxEchoWatch.observe(owner, sample, mayRecover && atHome, expiredSixHome,
-                                                 !expiredSixHome && atHome && (eligible || waitingForData),
-                                                 availableForEarlierRecovery,
+        // Targeted gate (late5 + late6 + late7): keep late2's mayRecover &&
+        // atHome for expired grants, first live BeaconLoss, heavy bursts, and
+        // every other existing path. Only non-expired single-renewal candidates
+        // with no mayScan/mayRenew left are held back while production submit
+        // guards are transiently blocked: (a) verified-AfterScan early renewal,
+        // (b) late6 RepeatedBeaconLoss strong-evidence recurrence, and
+        // (c) late7 IdleLeaseExpiry real-data-restoration recovery.
+        bool earlyAfterScan = false;
+        if (!expiredSixHome && !mayScan && !mayRenew && mayRenewHeavyLoss &&
+            homeRenew.trigger == MtkHomeRenew::AfterScan) {
+            earlyAfterScan = MtkHomeRenew::earlyAfterScanOnly(
+                false, false, false, mayRenewHeavyLoss, homeRenew.trigger,
+                homeRenew.afterVerifiedHome(owner, rxRescan));
+        }
+        // Do not gate an active heavy burst (original Heavy path); only the
+        // ordinary BeaconLoss recurrence (heavy already expired: field 914557)
+        // uses the new same-grant strong-evidence gate.
+        // An active heavy burst with a busy-loss beacon cadence belongs to the
+        // original HeavyBeaconLoss path; do not gate it here. If beacons cannot
+        // produce busyLoss (tu > 150), the recurrence gate may still apply.
+        const bool heavyActive = rxEchoWatch.heavyBurstAt && now >= rxEchoWatch.heavyBurstAt &&
+            now - rxEchoWatch.heavyBurstAt <= MtkRxRescan::EchoWatch::heavyBurstAgeMs &&
+            sample.beaconTu && sample.beaconTu <= 150;
+        bool repeatedTarget = false;
+        if (!expiredSixHome && !mayScan && !mayRenew && mayRenewHeavyLoss && grantAliveNow &&
+            homeRenew.trigger == MtkHomeRenew::RepeatedBeaconLoss && !heavyActive) {
+            // observe() will set previousWitness=mayWitness before a trigger; use
+            // that same value for the pre-observe evidence check so a witness
+            // that is armed on this sample is not consumed while blocked.
+            repeatedTarget = MtkHomeRenew::repeatedRecurrenceOnly(
+                false, false, false, mayRenewHeavyLoss, homeRenew.trigger, grantAliveNow,
+                homeRenew.repeatedBeaconRecurrenceEvidence(owner, now, gateFlow, nullptr));
+        }
+        const bool gateNeeded = earlyAfterScan || repeatedTarget || idleTarget || followTarget;
+        bool earlyBlocked = false;
+        if (gateNeeded) {
+            MtkHomeRenew::EarlyRenewGate eg{};
+            eg.scanRunning = scanRunning;
+            eg.scanLooking = scanCache.looking;
+            eg.scanAttached = scanCache.attached;
+            eg.scanCached = scanCache.cached;
+            eg.scanWaiting = scanCache.waiting;
+            eg.scanWanted = scanWanted;
+            eg.userScanPending = userScanPending;
+            eg.parkedOrdinary = scanWanted && scanCache.ordinaryQueueParked(now);
+            eg.subsetHoldsWanted = scanCache.subsetQueueHoldsWanted();
+            eg.namedHoldsWanted = namedQueueRecoverable(now);
+            eg.partialBlocked = recoveryQueueBlocked(now);
+            eg.partialActive = scanCache.partial.active;
+            eg.forcedMismatch = scanCache.forced != scanCache.forceAssigned;
+            eg.menuGrant = sixScan.menu.grant;
+            eg.deferred = rxRescan.deferred;
+            eg.ownerBlocked = rxRescanOwnerBlock(now) != nullptr;
+            eg.stallFreeze = stallFreezeRx;
+            eg.commandBlocked = !workLoop || !workLoop->inGate() || cmdTrace.active ||
+                                dispatchTrace.depth || uniCmdTimeouts;
+            eg.radioBlocked = !rocHeld || joinState != 5 || !linkUp || !portOpen || fwDead || reloadInProgress ||
+                awdlRocHeld || awdlPmAsleep || ticks < awdlRadioUntil || parkAwaitRx || parkRelAtMs ||
+                disconnectPending || switchPending || deauthPending ||
+                (sixEht160 && (!sixRadioReady() || grant.rfBand != MTK_RF_6G || rxRescanLinkBlock()));
+            eg.tokenBlocked = now < grant.tokenDeadline[uint8_t(rocTok + 1)];
+            eg.grantAlive = now < grant.deadline;
+            eg.waitingRenewal = homeRenew.waiting();
+            eg.releaseEpochDiff = homeRenew.releaseEpoch != grant.epoch;
+            eg.liveReleaseAvailable = homeRenew.liveReleaseAvailable(owner, now);
+            const auto &oldGrant = grant.lastConfirmed;
+            const bool geometryOk = sixEht160 ? mtkSixRocGeometryMatches(oldGrant, tgtCh, chBw, chCenter) :
+                (oldGrant.width == 0 ? oldGrant.sco == 0 && oldGrant.center == tgtCh :
+                 oldGrant.sco != 0 && oldGrant.sco == mtkJoinRocSco(tgtCh, oldGrant.center, oldGrant.width, tgtCh, 4 | oldGrant.sco));
+            const bool canRenewSixNow = !sixEht160 || (!joinRocPending && !rocWideCfgWord && workLoop &&
+                workLoop->inGate() && !cmdTrace.active && !dispatchTrace.depth && !uniCmdTimeouts &&
+                oldGrant.token == joinRocTok && now >= grant.tokenDeadline[uint8_t(rocTok + 1)]);
+            eg.renewalPreconditions = grant.granted && oldGrant.epoch == grant.epoch && geometryOk &&
+                canRenewSixNow && grant.sameTarget(joinRocTok, tgtCh, tgtBssid);
+            earlyBlocked = !MtkHomeRenew::canSubmitEarlyRenewal(eg);
+        }
+        const bool mayStart = MtkHomeRenew::mayStartForGate(mayRecover, atHome, gateNeeded, earlyBlocked);
+        const auto trigger = rxEchoWatch.observe(owner, sample, mayStart, expiredSixHome,
+                                                 witnessHome, availableForEarlierRecovery,
                                                  mayRenew && rxRescan.recentHome(owner,now));
+
+        // Off-gate diagnostic atomics: current gate decision + last actual
+        // action (requested/committed/failed). No setProperty on the gate tick.
+        auto storeLoss = [&](uint8_t action, uint8_t result, bool heavy, bool lost, bool early,
+                             bool canScan, bool canRenew, bool canRenewHeavy, bool liveAvail,
+                             bool repeated, bool idleRenew) {
+            const uint64_t bits = uint64_t(action & 7) | (uint64_t(result & 31) << 3) |
+                (uint64_t(heavy) << 8) | (uint64_t(lost) << 9) | (uint64_t(early) << 10) |
+                (uint64_t(canScan) << 11) | (uint64_t(canRenew) << 12) |
+                (uint64_t(canRenewHeavy) << 13) | (uint64_t(liveAvail) << 14) |
+                (uint64_t(repeated) << 15) | (uint64_t(idleRenew) << 16);
+            const uint64_t meta = (uint64_t(uint32_t(now)) & 0xffffffffULL) |
+                (uint64_t(grant.epoch & 0xffff) << 32) | (uint64_t(owner.grant & 0xffff) << 48);
+            __atomic_store_n(&rxLossRecoveryMeta, meta, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLossRecoveryBits, bits, __ATOMIC_RELAXED);
+        };
+        const uint64_t lastMetaPrev = __atomic_load_n(&rxLastActionMeta, __ATOMIC_RELAXED);
+        const uint64_t lastBitsPrev = __atomic_load_n(&rxLastActionBits, __ATOMIC_RELAXED);
+        const uint32_t lastFailPrev = __atomic_load_n(&rxLastActionFailures, __ATOMIC_RELAXED);
+        auto restoreLast = [&]() {
+            __atomic_store_n(&rxLastActionMeta, lastMetaPrev, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLastActionBits, lastBitsPrev, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLastActionFailures, lastFailPrev, __ATOMIC_RELAXED);
+        };
+        auto storeLast = [&](uint8_t action, uint8_t result, uint64_t oldGrant, uint64_t atMs,
+                             int rel, int acq, uint8_t phase, bool idlePlan, bool idleFollow) {
+            const uint64_t meta = (uint64_t(uint32_t(atMs)) & 0xffffffffULL) |
+                (uint64_t(grant.epoch & 0xffff) << 32) | (uint64_t(oldGrant & 0xffff) << 48);
+            const uint64_t bits = uint64_t(action & 7) | (uint64_t(result & 31) << 3) |
+                (uint64_t(uint8_t(int8_t(rel))) << 8) | (uint64_t(uint8_t(int8_t(acq))) << 16) |
+                (uint64_t(phase & 15) << 24) | (uint64_t(idlePlan) << 28) | (uint64_t(idleFollow) << 29) |
+                (uint64_t(homeRenew.attempts) << 32);
+            __atomic_store_n(&rxLastActionMeta, meta, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLastActionBits, bits, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLastActionFailures, homeRenew.failures, __ATOMIC_RELAXED);
+        };
+        auto markLastFailed = [&]() {
+            const uint64_t meta = __atomic_load_n(&rxLastActionMeta, __ATOMIC_RELAXED);
+            uint64_t bits = __atomic_load_n(&rxLastActionBits, __ATOMIC_RELAXED);
+            if (!(bits & 7)) return;
+            // Replace error/result fields (mask first), never OR over stale bits.
+            bits &= ~((uint64_t(31) << 3) | (uint64_t(0xff) << 8) |
+                      (uint64_t(0xff) << 16) | (uint64_t(0xf) << 24));
+            bits |= (uint64_t(LR_RES_FAILED) << 3) |
+                (uint64_t(uint8_t(int8_t(homeRenew.releaseRc))) << 8) |
+                (uint64_t(uint8_t(int8_t(homeRenew.acquireRc))) << 16) |
+                (uint64_t(unsigned(homeRenew.phase) & 15) << 24);
+            __atomic_store_n(&rxLastActionMeta, meta, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLastActionBits, bits, __ATOMIC_RELAXED);
+            __atomic_store_n(&rxLastActionFailures, homeRenew.failures, __ATOMIC_RELAXED);
+        };
+        // A previously committed renewal attempt may fail on a later tick; keep
+        // its action/time/oldGrant/attempt and mark failed ONLY for the same
+        // attempt (never a later LeaseExpiry failure on an older home-visit).
+        auto lastWasRenew = [](uint64_t bits) {
+            const uint8_t a = bits & 7;
+            return a == LR_ACT_RENEW_REPEATED || a == LR_ACT_RENEW_BEACON ||
+                   a == LR_ACT_AFTER_SCAN || a == LR_ACT_AFTER_RENEWAL;
+        };
+        {
+            const uint64_t lastFailures = __atomic_load_n(&rxLastActionFailures, __ATOMIC_RELAXED);
+            if (homeRenew.failures > lastFailures) {
+                const uint64_t lb = __atomic_load_n(&rxLastActionBits, __ATOMIC_RELAXED);
+                if ((lb & 7) && MtkHomeRenew::lastFailureApplies(lastWasRenew(lb), uint32_t(lb >> 32),
+                        homeRenew.attempts, uint32_t(lastFailures), homeRenew.failures)) {
+                    markLastFailed();
+                } else {
+                    __atomic_store_n(&rxLastActionFailures, homeRenew.failures, __ATOMIC_RELAXED);
+                }
+            }
+        }
+        if ((!mayRecover || earlyBlocked) && eligible && atHome && !homeRenew.waiting() &&
+            (rxEchoWatch.witnessedBurstAt || rxEchoWatch.heavyBurstAt || rxEchoWatch.lastHeavyBurstAt)) {
+            const char *repeatWhy = nullptr;
+            const bool heavyDiag = homeRenew.releaseEpoch != grant.epoch &&
+                homeRenew.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan, rxEchoWatch.lastDeliveryAt,
+                                                        rxEchoWatch.lastHeavyBurstAt, &repeatWhy);
+            // Gating diagnostics also carry the idle candidate and its own
+            // denial reason (expired/cooldown/release-budget/after-*), not
+            // only the repeat path's state.
+            const char *idleDiagWhy = nullptr;
+            const bool idleDiagEvidence = homeRenew.idleBeaconRecoveryEvidence(
+                owner, now, rxEchoWatch, grantAliveNow, &idleDiagWhy);
+            const bool idleDiag = MtkHomeRenew::idleRecoveryOnly(
+                eligible, expiredSixHome, mayScan, mayRenew, grantAliveNow, homeRenew.trigger,
+                homeRenew.idleDataRestoredOn(owner), idleDiagEvidence);
+            const char *diagWhy = repeatWhy;
+            if (homeRenew.trigger == MtkHomeRenew::IdleLeaseExpiry && idleDiagWhy)
+                diagWhy = idleDiagWhy;
+            storeLoss(LR_ACT_NONE, (mayRecover && earlyBlocked) ? LR_RES_BLOCKED :
+                      lossResultCode(diagWhy ? diagWhy : "no-recover"),
+                      false, false, false, mayScan, mayRenew, heavyDiag,
+                      homeRenew.liveReleaseAvailable(owner, now), false, idleDiag);
+        }
         if (mayRecover && trigger != MtkRxRescan::EchoWatch::None) {
             const bool heavyLoss = trigger == MtkRxRescan::EchoWatch::HeavyBeaconLoss;
             const bool beaconLoss = heavyLoss || trigger == MtkRxRescan::EchoWatch::BeaconLoss;
@@ -1252,26 +1571,131 @@ bool MtkWlan::servicePeerRxWatch(uint64_t now, bool eligible) {
             if (expiredSixHome) serviceHeldHome(trigger == MtkRxRescan::EchoWatch::ExpiredBulk || beaconLoss ?
                                                 MtkHomeRenew::ExpiredBulk : MtkHomeRenew::Peer);
             else {
-                // After a verified expiry renewal, a fresh loss during bulk
-                // traffic can recur even after another same-channel grant.
-                // Try one verified home-channel dwell on that first recurrence.
-                const bool tryHomeFirst = heavyLoss && mayRenewHeavyLoss && mayScan &&
+                const auto plan = homeRenew.planLoss(owner, now, rxRescan, rxEchoWatch, eligible,
+                                                     heavyLoss, beaconLoss, grantAliveNow);
+                const bool canHomeFirst = heavyLoss && plan.mayRenewHeavy && plan.mayScan &&
                                           homeRenew.trigger == MtkHomeRenew::LeaseExpiry &&
                                           sixScan.domain == sixDiscoveryMask() &&
                                           MtkSixScan::permits(sixScan.domain, tgtCh);
-                if (tryHomeFirst && startRxRescan(now, nullptr, true)) {
+                const bool liveAvail = homeRenew.liveReleaseAvailable(owner, now);
+                uint8_t finalAct = LR_ACT_NONE, finalRes = LR_RES_OTHER;
+                auto noteAction = [&](uint8_t action, uint8_t result) {
+                    finalAct = action;
+                    finalRes = result;
+                    storeLoss(action, result, heavyLoss, beaconLoss, plan.earlyRepeat, plan.mayScan,
+                              plan.mayRenew, plan.mayRenewHeavy, liveAvail, plan.repeatedRenew,
+                              plan.idleRenew);
+                };
+                // serviceHeldHome true is NOT recovery: it can be a committed
+                // request or an abort/acquire failure returning true. Classify
+                // from attempts/failures/phase/releaseRc; keep last actual action.
+                auto runRenew = [&](uint8_t action, MtkHomeRenew::Demand demand) -> bool {
+                    const uint32_t attB = homeRenew.attempts;
+                    const uint32_t failB = homeRenew.failures;
+                    noteAction(action, LR_RES_REQUESTED);
+                    storeLast(action, LR_RES_REQUESTED, owner.grant, now, homeRenew.releaseRc,
+                              homeRenew.acquireRc, unsigned(homeRenew.phase), plan.idleRenew, plan.idleFollow);
+                    const bool ret = serviceHeldHome(demand, plan.idleRenew, plan.idleFollow);
+                    const auto outc = MtkHomeRenew::classifyHeldHome(
+                        ret, attB, homeRenew.attempts, failB, homeRenew.failures, homeRenew.phase,
+                        homeRenew.releaseRc, homeRenew.acquireRc);
+                    if (outc == MtkHomeRenew::HeldRejected) {
+                        // No new commit: preserve previous actual action/time/oldGrant.
+                        // Mark it failed only when the failure is the same attempt.
+                        restoreLast();
+                        const uint64_t lb = __atomic_load_n(&rxLastActionBits, __ATOMIC_RELAXED);
+                        const bool priorFailed = homeRenew.failures > failB &&
+                            MtkHomeRenew::lastFailureApplies(lastWasRenew(lb), uint32_t(lb >> 32),
+                                homeRenew.attempts, lastFailPrev, homeRenew.failures);
+                        if (priorFailed) markLastFailed();
+                        else __atomic_store_n(&rxLastActionFailures, homeRenew.failures, __ATOMIC_RELAXED);
+                        noteAction(action, priorFailed ? LR_RES_FAILED : LR_RES_REJECTED);
+                        return ret;
+                    }
+                    if (homeRenew.attempts <= attB) {
+                        // Prior pending attempt failed without a new commit; keep
+                        // its meta/action; mark failed only for the same attempt.
+                        restoreLast();
+                        const uint64_t lb = __atomic_load_n(&rxLastActionBits, __ATOMIC_RELAXED);
+                        if (homeRenew.failures > failB &&
+                            MtkHomeRenew::lastFailureApplies(lastWasRenew(lb), uint32_t(lb >> 32),
+                                homeRenew.attempts, lastFailPrev, homeRenew.failures))
+                            markLastFailed();
+                        else __atomic_store_n(&rxLastActionFailures, homeRenew.failures, __ATOMIC_RELAXED);
+                        noteAction(action, LR_RES_FAILED);
+                        return ret;
+                    }
+                    const uint8_t result = (outc == MtkHomeRenew::HeldFailed) ? LR_RES_FAILED
+                        : (outc == MtkHomeRenew::HeldCommitted) ? LR_RES_COMMITTED : LR_RES_REQUESTED;
+                    storeLast(action, result, owner.grant, now, homeRenew.releaseRc,
+                              homeRenew.acquireRc, unsigned(homeRenew.phase), plan.idleRenew, plan.idleFollow);
+                    noteAction(action, result);
+                    return ret;
+                };
+                auto runVisit = [&](uint8_t action, bool missed) -> bool {
+                    const uint32_t attB = rxRescan.attempts;
+                    noteAction(action, LR_RES_REQUESTED);
+                    storeLast(action, LR_RES_REQUESTED, owner.grant, now, 0, 0, unsigned(rxRescan.phase), false, false);
+                    const bool ret = startRxRescan(now, nullptr, missed);
+                    if (rxRescan.attempts == attB) {
+                        restoreLast();
+                        noteAction(action, LR_RES_REJECTED);
+                        return ret;
+                    }
+                    const bool failed = !ret || rxRescan.phase == MtkRxRescan::Rejected ||
+                                        rxRescan.phase == MtkRxRescan::OwnerChanged;
+                    storeLast(action, failed ? LR_RES_FAILED : LR_RES_COMMITTED, owner.grant, now,
+                              0, 0, unsigned(rxRescan.phase), false, false);
+                    noteAction(action, failed ? LR_RES_FAILED : LR_RES_COMMITTED);
+                    return ret;
+                };
+                // No synthetic "plan ready": only an actual branch updates the
+                // gate/last-action result; a no-branch loss falls through to
+                // action none + plan.reason below.
+                // After a verified expiry renewal, a fresh loss during bulk
+                // traffic can recur even after another same-channel grant.
+                // Try one verified home-channel dwell on that first recurrence.
+                if (canHomeFirst && runVisit(LR_ACT_HOME_FIRST, true)) {
                     if (rxRescan.homeOnly && rxRescan.phase == MtkRxRescan::Scanning)
                         setNum("MtkRxRescanAfterExpiry", owner.grant, 64);
                     return true;
                 }
-                const bool renewed = (heavyLoss && mayRenewHeavyLoss && serviceHeldHome(MtkHomeRenew::RepeatedBeaconLoss)) ||
-                                     (beaconLoss && mayScan && serviceHeldHome(MtkHomeRenew::BeaconLoss));
-                if (!renewed && mayScan && !tryHomeFirst && startRxRescan(now, nullptr, beaconLoss)) return true;
-                if (renewed || (mayRenew && serviceHeldHome(restoredByScan ? MtkHomeRenew::AfterScan :
-                                                         MtkHomeRenew::AfterRenewal))) {
+                bool renewed = false;
+                bool triedRenew = false;
+                bool triedVisit = false;
+                if (plan.heavyRenew || plan.earlyRepeat || plan.repeatedRenew || plan.idleFollow) {
+                    triedRenew = true;
+                    renewed = runRenew(LR_ACT_RENEW_REPEATED, MtkHomeRenew::RepeatedBeaconLoss);
+                }
+                if (!renewed && (plan.beaconRenew || plan.idleRenew)) {
+                    triedRenew = true;
+                    renewed = runRenew(LR_ACT_RENEW_BEACON, MtkHomeRenew::BeaconLoss);
+                }
+                if (!renewed && plan.mayScan && !canHomeFirst) {
+                    triedVisit = true;
+                    if (runVisit(LR_ACT_HOME_VISIT, beaconLoss)) {
+                        rxWatch.have_sample = false;
+                        rxWatch.watching = false;
+                        return true;
+                    }
+                }
+                if (renewed) {
                     rxWatch.have_sample = false;
                     rxWatch.watching = false;
                     return true;
+                }
+                if (plan.mayRenew && runRenew(restoredByScan ? LR_ACT_AFTER_SCAN : LR_ACT_AFTER_RENEWAL,
+                                              restoredByScan ? MtkHomeRenew::AfterScan :
+                                                               MtkHomeRenew::AfterRenewal)) {
+                    rxWatch.have_sample = false;
+                    rxWatch.watching = false;
+                    return true;
+                }
+                if (finalAct == LR_ACT_NONE) {
+                    const char *failed = triedRenew ? "renew-failed" :
+                        triedVisit ? "visit-failed" :
+                        plan.mayRenew ? "after-renewal-failed" : plan.reason;
+                    noteAction(LR_ACT_NONE, lossResultCode(failed));
                 }
             }
         }
@@ -1333,7 +1757,7 @@ void MtkWlan::stallService() {
                 !dispatchTrace.depth && !uniCmdTimeouts,
                 homeRenew.phase == MtkHomeRenew::Idle || homeRenew.phase == MtkHomeRenew::Restored) &&
                 !scanRunning && !scanCache.looking && !scanCache.attached &&
-                !scanCache.partialQueueBlocksRecovery() && !scanCache.partial.active &&
+                !recoveryQueueBlocked(now) && !scanCache.partial.active &&
                 scanCache.forced == scanCache.forceAssigned &&
                 !sixScan.pending && !sixScan.active && !sixScan.menu.grant;
             if (regularSample && serviceHomeGrantExpiry(now)) return;
@@ -1728,7 +2152,7 @@ bool MtkWlan::serviceHomeGrantExpiry(uint64_t now) {
 
 // Renew a home grant near its deadline on proven demand. Earlier RF3
 // recovery needs witnessed home-beacon loss or a prior restoration.
-bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
+bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand, bool idlePlan, bool idleFollow) {
     auto &h = homeRenew;
     auto &g = joinParkGrant;
     const bool sixEht160 = tgtRfBand == MTK_RF_6G && wantSae && ehtActive && he160Active && chBw == 3;
@@ -1739,6 +2163,9 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
         (sixEht160 && (g.rfBand != MTK_RF_6G || rxRescanLinkBlock() || !sixRadioReady() ||
                       sixScan.active || sixScan.pending || scanCache.looking || rxRescan.deferred)) ||
         !g.sameTarget(joinRocTok, tgtCh, tgtBssid)) {
+        // A same-grant interruption must not carry pre-interruption traffic
+        // forward as a fresh loss. The next burst must qualify on its own.
+        if ((h.idleConfirmedAt || h.idleRegrantEpoch) && rxEchoWatch.sampled) rxEchoWatch = {};
         h.fail(rxData.released, rxPackets);
         return false;
     }
@@ -1761,6 +2188,11 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
             ++h.grants;
             h.received = g.lastConfirmed;
             h.phase = MtkHomeRenew::WaitData;
+            // A new wait starts without any stale idle confirmation/data proof;
+            // finishIdleRenewal re-arms only the beacon confirmation for
+            // IdleLeaseExpiry.
+            h.idleConfirmedAt = 0;
+            h.idleDataRestoredAt = 0;
             h.mainAtGrant = rxData.released;
             h.packetsAtGrant = rxPackets;
             if (sixEht160) h.peerAtGrant = leasePeerPackets();
@@ -1769,11 +2201,16 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
         } else if (g.granted && h.phase == MtkHomeRenew::WaitData) {
             const uint64_t beacon = __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED);
             if (h.trigger == MtkHomeRenew::IdleLeaseExpiry) {
-                h.finishIdleRenewal(now, beacon);
+                // Do not count a burst measured partly before confirmation.
+                if (h.finishIdleRenewal(now, beacon)) rxEchoWatch = {};
             } else if (rxData.released > h.mainAtGrant && rxPackets != h.packetsAtGrant &&
                        (!sixEht160 || (leasePeerPackets() > h.peerAtGrant && h.beaconRecoveryProof(now, beacon)))) {
                 h.phase = MtkHomeRenew::Restored;
                 h.restoredAt = now;
+                // The follow-up path needs a fresh post-restore baseline.
+                if (h.idleRegrantEpoch && h.idleRegrantEpoch == g.epoch) rxEchoWatch = {};
+                h.idleConfirmedAt = 0;
+                h.idleDataRestoredAt = 0;
                 ++h.restores;
                 ++parkRestores;
             }
@@ -1795,14 +2232,19 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
                             demand == MtkHomeRenew::AfterRenewal || demand == MtkHomeRenew::LostOnReturn;
     const bool parkedOrdinary = scanWanted && scanCache.ordinaryQueueParked(now);
     const bool beaconOwner = demand == MtkHomeRenew::RepeatedBeaconLoss ?
-        h.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan) : h.canRestoreOnBeaconLoss(owner);
+        (idleFollow ? h.idleFollowEvidence(owner, now, rxRescan, rxEchoWatch, now < g.deadline) :
+         h.canRepeatAfterHeavyBeaconLoss(owner, now, &rxRescan, rxEchoWatch.lastDeliveryAt,
+                                         rxEchoWatch.lastHeavyBurstAt)) :
+        (demand == MtkHomeRenew::BeaconLoss &&
+         h.allowBeaconSubmit(owner, now, rxRescan, rxEchoWatch, now < g.deadline, idlePlan));
     const bool recoverBeacon = beaconDemand && beaconOwner &&
         !rxRescanOwnerBlock(now) && !stallFreezeRx && !scanCache.attached && !scanCache.cached &&
-        !scanCache.partialQueueBlocksRecovery() && !scanCache.partial.active &&
+        !recoveryQueueBlocked(now) && !scanCache.partial.active &&
         scanCache.forced == scanCache.forceAssigned &&
         !sixScan.menu.grant && ((!scanWanted && !scanCache.waiting && !userScanPending) ||
                                 parkedOrdinary ||
-                                (scanCache.subsetQueueHoldsWanted() && !scanCache.waiting && !userScanPending));
+                                (scanCache.subsetQueueHoldsWanted() && !scanCache.waiting && !userScanPending) ||
+                                namedQueueRecoverable(now));
     const bool releaseAvailable = sixEht160 && h.releaseEpoch != g.epoch;
     const bool liveRecovery = h.liveReleaseAvailable(owner, now) &&
         (recoverBeacon || (demand == MtkHomeRenew::AfterScan && rxRescan.restoredOn(owner)) ||
@@ -1823,6 +2265,20 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
     // Renewal may preempt a waiting 2.4 GHz subset: end its ticket with the
     // normal failure before the home grant epoch changes under it.
     endQueuedSubsetForRecovery();
+    // A sole never-started named queue was allowed by the gates above. Cancel it
+    // with this same time sample before the grant epoch changes; if the
+    // pre-commit recheck fails, abort rather than silently reusing its slot.
+    const bool namedQueued = scanCache.partial.queued && scanCache.partial.named.count &&
+                             !scanCache.partial.queuedSubset;
+    if (namedQueued && !endQueuedNamedForRecovery(now)) {
+        h.demand.have_sample = false;
+        return false;
+    }
+    // A new renewal attempt invalidates any prior idle confirmation/data
+    // proof; those only describe the already-finished idle renewal.
+    h.idleConfirmedAt = 0;
+    h.idleDataRestoredAt = 0;
+    h.idleRegrantEpoch = 0;
     ++h.attempts;
     ++parkRestoreAttempts;
     h.previous = old;
@@ -1864,6 +2320,8 @@ bool MtkWlan::serviceHeldHome(MtkHomeRenew::Demand demand) {
         h.sixOwner = owner;
         h.sixOwner.grant = old.epoch + 1;
         h.sixOwner.token = h.requested.token;
+        if (idlePlan && demand == MtkHomeRenew::BeaconLoss && g.epoch == h.sixOwner.grant)
+            h.idleRegrantEpoch = g.epoch;
         if (!(h.sixOwner == rxRescanOwner()) || rxRescanLinkBlock())
             h.fail(rxData.released, rxPackets);
     }
@@ -1985,9 +2443,24 @@ void MtkWlan::serviceParkRestore() {
     }
 }
 
-// MT792x RFCR bit 1 drops already-corrupt frames in RMAC. Band 1 is shared
-// with RF3, so select it only for the actual 5 GHz infrastructure data owner.
+// RFCR bit 1 discards frames which rxData would reject for FCS_ERR.
+// RF3 shares bank 1 with 5 GHz. Never infer its owner from the channel.
 bool MtkWlan::stationFcsFilterWanted() const {
+    if (tgtRfBand == MTK_RF_6G) {
+        // The owner check includes the live peer, key epoch, AWDL and grant.
+        // A queued request can retain the same home grant without going
+        // off-channel. Submission clears the filter before any actual scan.
+        const auto &p = scanCache.partial;
+        const bool namedWait = p.named.count && p.queuedBehindScanAt && p.queued &&
+                               !p.active && !p.yieldedHome && !p.recoveryProbe;
+        const bool deferred = scanWanted && (scanCache.subsetQueueHoldsWanted() || namedWait) &&
+                              p.retainedGrant == joinParkGrant.epoch && p.scope == scanScope();
+        return fcsFilterEnabled && chBw == 3 && !scanRunning && (!scanWanted || deferred) && !userScanPending &&
+               !scanCache.looking && !sixScan.active && !sixScan.pending && !homeRenew.waiting() &&
+               !rxRescanOwnerBlock(ioNowMs()) && sixRadioReady() &&
+               joinParkGrant.lastConfirmed.token == joinRocTok &&
+               mtkSixRocGeometryMatches(joinParkGrant.lastConfirmed, tgtCh, chBw, chCenter);
+    }
     return fcsFilterEnabled && tgtRsn && ptkInstalled && !scanWanted && !userScanPending && !scanCache.looking &&
            !sixScanHomeEpoch && !joinRocPending && !parkRelAtMs && beaconPmReady() &&
            ipHomeDone && ipHomeWide && ipHomeEpoch && scanHomeLeaseEpoch > ipHomeEpoch &&
@@ -2027,7 +2500,37 @@ void MtkWlan::tick() {
         return;
     }
     tickStageRaw = 1;
+    // Same drain and schedule as before. The work loop alone snapshots
+    // the MAIN ring. Never access its storage while the reload worker owns it.
+    const bool flight = isMt7927 && tgtRfBand == MTK_RF_6G && linkUp && portOpen &&
+                        joinState == 5 && ifEnabled && !fwDead && !stallFreezeRx &&
+                        rxData.desc.va && rxData.n == 1536 && rxData.desc.len >= 1536u * 16u;
+    const uint64_t priorReleased = rxData.released;
+    const uint32_t priorRx = rxPackets, priorBad = rxBad;
+    if (flight) {
+        const uint32_t flags = unsigned(rocHeld) | (unsigned(scanRunning) << 1) |
+            (unsigned(joinRocPending) << 2) | (unsigned(awdlRocHeld) << 3) |
+            (unsigned(homeRenew.waiting()) << 4) | (unsigned(joinParkGrant.granted) << 5);
+        rxFlight.enter(uint32_t(ioNowMs()),att.epoch(),att.attemptsStarted(),joinParkGrant.epoch,
+                       joinRocTok,tgtCh,flags);
+        rxData.desc.fromDevice();
+        rxFlight.probe(desc(rxData,0),rxData.n,rxData.tail,rxData.head,rxData.bufSize);
+    } else rxFlight.leave();
     pollRx();
+    if (flight && rxFlight.drained(uint32_t(rxData.released-priorReleased),
+                                   rxPackets!=priorRx,rxBad!=priorBad)) {
+        MtkRxFlight::TxTotals txTotals{};
+        txTotals.queued=txQueued; txTotals.freed=txFreed; txTotals.lostFree=txLostFree;
+        txTotals.stall=txStall; txTotals.capped=txCapped; txTotals.ringFull=txRingFull;
+        txTotals.freeEvents=txFreeEvents; txTotals.inFlight=txInFlight;
+        txTotals.headers=tfHeaders; txTotals.failedHeaders=tfStatErr;
+        txTotals.attempts=tfAttempts; txTotals.badVersion=txFreeBadVer;
+        txTotals.peerGroups=linkTx.frames; txTotals.failedPeerGroups=linkTx.failures;
+        rxFlight.commit(ticks,uint32_t(rxData.released),uint32_t(rxData.pollEmpty),
+                        uint32_t(rxMcu.released),txPackets,rxPackets,rxBad,
+                        uint32_t(__atomic_load_n(&rxHomeBeaconMs,__ATOMIC_RELAXED)),
+                        &txTotals);
+    }
     tickStageRaw = 2;
     uint32_t len = 0;
     const uint8_t *p;
@@ -2112,7 +2615,8 @@ void MtkWlan::tick() {
     }
     secService();
     if (band1FcsDrop && (!ifEnabled || !portOpen || !linkUp || !rocHeld || deauthPending ||
-                         disconnectPending || switchPending || countryPending || tgtRfBand != MTK_RF_5G))
+                         disconnectPending || switchPending || countryPending ||
+                         (tgtRfBand == MTK_RF_6G ? !stationFcsFilterWanted() : tgtRfBand != MTK_RF_5G)))
         programRxFilters(false);
     lmacMibService();
     noiseService();
@@ -2296,10 +2800,10 @@ void MtkWlan::publishW6() {
     if (rxRescanOn) {
         setNum("MtkRxEchoRequests", rxEchoRequests);
         char peerWatch[224];
-        snprintf(peerWatch, sizeof(peerWatch), "grant %llu sampledMs %llu cadenceMs %llu burstMs %llu deliveryMs %llu eligible %u heavyBurstMs %llu witness %u",
+        snprintf(peerWatch, sizeof(peerWatch), "grant %llu sampledMs %llu cadenceMs %llu burstMs %llu deliveryMs %llu eligible %u heavyBurstMs %llu lastHeavyBurstMs %llu witness %u",
                  rxEchoWatch.owner.grant, rxEchoWatch.previous.ms, rxEchoWatch.beaconCadenceAt,
                  rxEchoWatch.witnessedBurstAt, rxEchoWatch.lastDeliveryAt, unsigned(rxEchoWatch.previousEligible),
-                 rxEchoWatch.heavyBurstAt, unsigned(rxEchoWatch.previousWitness));
+                 rxEchoWatch.heavyBurstAt, rxEchoWatch.lastHeavyBurstAt, unsigned(rxEchoWatch.previousWitness));
         setProperty("MtkRxPeerWatch", peerWatch);
         setNum("MtkRxHomeBeaconMs", __atomic_load_n(&rxHomeBeaconMs, __ATOMIC_RELAXED), 64);
         const uint64_t lossAt = __atomic_load_n(&rxBeaconLossMs, __ATOMIC_RELAXED);
@@ -2312,6 +2816,42 @@ void MtkWlan::publishW6() {
                      unsigned(timing >> 32) & 1, unsigned(timing >> 33) & 1, unsigned(timing >> 34) & 1);
             setProperty("MtkRxBeaconLossTiming", loss);
         }
+        const uint64_t lrBits = __atomic_load_n(&rxLossRecoveryBits, __ATOMIC_RELAXED);
+        if (lrBits) {
+            const uint64_t lrMeta = __atomic_load_n(&rxLossRecoveryMeta, __ATOMIC_RELAXED);
+            // Worst case with 20-digit times, 5-digit epoch/grant, longest
+            // action ("renew-repeated") + result ("after-no-cadence") names and
+            // all 9 flags is 201 characters + NUL (202 bytes); 256 remains
+            // sufficient.
+            char lr[256];
+            snprintf(lr, sizeof(lr),
+                     "atMs %llu epoch %llu grant %llu action %s result %s heavy %u lost %u earlyRepeat %u mayScan %u mayRenew %u mayRenewHeavy %u liveAvail %u repeatedRenew %u idleRenew %u",
+                     (unsigned long long)(lrMeta & 0xffffffffULL),
+                     (unsigned long long)((lrMeta >> 32) & 0xffff),
+                     (unsigned long long)((lrMeta >> 48) & 0xffff),
+                     lossActionName(lrBits & 7), lossResultName((lrBits >> 3) & 31),
+                     unsigned((lrBits >> 8) & 1), unsigned((lrBits >> 9) & 1),
+                     unsigned((lrBits >> 10) & 1), unsigned((lrBits >> 11) & 1),
+                     unsigned((lrBits >> 12) & 1), unsigned((lrBits >> 13) & 1),
+                     unsigned((lrBits >> 14) & 1), unsigned((lrBits >> 15) & 1),
+                     unsigned((lrBits >> 16) & 1));
+            setProperty("MtkLossRecovery", lr);
+        }
+        const uint64_t laBits = __atomic_load_n(&rxLastActionBits, __ATOMIC_RELAXED);
+        if (laBits & 7) {
+            const uint64_t laMeta = __atomic_load_n(&rxLastActionMeta, __ATOMIC_RELAXED);
+            char la[224];
+            snprintf(la, sizeof(la),
+                     "atMs %llu epoch %llu oldGrant %llu action %s result %s releaseRc %d acquireRc %d phase %u attempts %u idleRenew %u idleFollow %u",
+                     (unsigned long long)(laMeta & 0xffffffffULL),
+                     (unsigned long long)((laMeta >> 32) & 0xffff),
+                     (unsigned long long)((laMeta >> 48) & 0xffff),
+                     lossActionName(laBits & 7), lossResultName((laBits >> 3) & 31),
+                     int(int8_t((laBits >> 8) & 0xff)), int(int8_t((laBits >> 16) & 0xff)),
+                     unsigned((laBits >> 24) & 15), unsigned((laBits >> 32) & 0xffffffffULL),
+                     unsigned((laBits >> 28) & 1), unsigned((laBits >> 29) & 1));
+            setProperty("MtkLossAction", la);
+        }
     }
     if (rxRescan.attempts) {
         char status[240];
@@ -2322,6 +2862,13 @@ void MtkWlan::publishW6() {
                  rxRescan.command, rxRescan.proofWindows, rxRescan.fromMainWatchdog ? (rxRescan.homeOnly ? "main-home" : "main") :
                      rxRescan.fromBeaconLoss ? "beacon-loss" : "echo");
         setProperty("MtkRxRescan", status);
+        char mainHome[224];
+        snprintf(mainHome, sizeof(mainHome), "attempts %u homeOnly %u mainWatchdog %u deferred %u reloads %u/%u reloadAtMs %llu sinceMs %llu proof %u",
+                 rxRescan.attempts, unsigned(rxRescan.homeOnly), unsigned(rxRescan.fromMainWatchdog),
+                 unsigned(rxRescan.deferred), rxRescan.reloadDecision.reloads, rxRescan.reloadDecision.cap,
+                 (unsigned long long)rxRescan.reloadDecision.last_action_ms,
+                 (unsigned long long)rxRescan.reloadDecision.since_ms, rxRescan.proofWindows);
+        setProperty("MtkRxRescanMainHome", mainHome);
     }
     if (rxRescanBlock) setProperty("MtkRxRescanBlock", rxRescanBlock);
     MtkBssAbsence::Sample absence;
@@ -2391,16 +2938,22 @@ void MtkWlan::publishW6() {
         setProperty("MtkHomeRenew", value);
         snprintf(value, sizeof(value), "previousDeadlineMs %llu issuedMs %llu rc %d trigger %s",
                  (unsigned long long)homeRenew.previousDeadline, (unsigned long long)homeRenew.issuedAt,
-                 homeRenew.acquireRc, homeRenew.trigger == MtkHomeRenew::AfterScan ? "after-scan" :
-                                homeRenew.trigger == MtkHomeRenew::AfterRenewal ? "after-renewal" :
-                                homeRenew.trigger == MtkHomeRenew::Peer ? "peer" :
-                                homeRenew.trigger == MtkHomeRenew::ExpiredBulk ? "expired-bulk" :
-                                homeRenew.trigger == MtkHomeRenew::LeaseExpiry ? "lease-expiry" :
-                                homeRenew.trigger == MtkHomeRenew::IdleLeaseExpiry ? "idle-lease-expiry" :
-                                homeRenew.trigger == MtkHomeRenew::LostOnReturn ? "lost-on-return" :
-                                homeRenew.trigger == MtkHomeRenew::RepeatedBeaconLoss ? "repeated-beacon-loss" :
-                                homeRenew.trigger == MtkHomeRenew::BeaconLoss ? "beacon-loss" : "main");
+                 homeRenew.acquireRc, homeDemandName(homeRenew.trigger));
         setProperty("MtkHomeRenewTiming", value);
+        if (homeRenew.idleHomeConfirmations || homeRenew.idleConfirmedAt ||
+            homeRenew.idleDataRestoredAt || homeRenew.idleConfirmedLatch ||
+            homeRenew.idleDataRestoredLatch || homeRenew.trigger == MtkHomeRenew::IdleLeaseExpiry) {
+            // Worst case with 20-digit times and the longest trigger name is
+            // 168 characters + NUL (169 bytes); 192 remains sufficient.
+            char idle[192];
+            snprintf(idle, sizeof(idle), "phase %u trigger %s confirmedMs %llu dataMs %llu proofConfirmedMs %llu proofDataMs %llu",
+                     unsigned(homeRenew.phase), homeDemandName(homeRenew.trigger),
+                     (unsigned long long)homeRenew.idleConfirmedAt,
+                     (unsigned long long)homeRenew.idleDataRestoredAt,
+                     (unsigned long long)homeRenew.idleConfirmedLatch,
+                     (unsigned long long)homeRenew.idleDataRestoredLatch);
+            setProperty("MtkHomeRenewIdle", idle);
+        }
         if (homeRenew.idleHomeConfirmations)
             setNum("MtkHomeRenewIdleConfirmations", homeRenew.idleHomeConfirmations);
         if (homeRenew.trigger == MtkHomeRenew::LeaseExpiry)
@@ -2545,6 +3098,22 @@ void MtkWlan::publishW6() {
         setNum("MtkTwoIsolatedStatus",linkTx.isolated);
         setNum("MtkTwoIsolatedOffload",linkTx.isolatedOffload);
         setProperty("MtkTwoTxFree",two);
+    } else if (tgtRfBand == MTK_RF_6G && joinState == 5 && linkUp && portOpen) {
+        const auto &s=linkTx.statuses;
+        const auto &f=linkTx.failedCount;
+        const auto &first=linkTx.sixFirst;
+        char six[640];
+        snprintf(six,sizeof(six),
+                 "fw %u attempt %u ch %u frames %u failures %u headers %u failed %u attempts %u badVer %u "
+                 "failStatus %u/%u/%u/%u failTries %u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u failTriesSum %u "
+                 "firstMs %u lease %u flags %u raw %u tries %u beforeGroups %u beforeFailed %u",
+                 att.epoch(), att.attemptsStarted(), unsigned(tgtCh), linkTx.frames, linkTx.failures,
+                 tfHeaders, tfStatErr, tfAttempts, txFreeBadVer,
+                 s[0], s[1], s[2], s[3],
+                 f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15],
+                 linkTx.sentTries,first.ms,first.grant,unsigned(first.flags),unsigned(first.status),
+                 unsigned(first.tries),first.groupsBefore,first.failedBefore);
+        setProperty("MtkSixTxFree",six);
     }
     setNum("MtkW6TxCapped", txCapped);
     setNum("MtkW6TxEffectiveCap", effectiveTxInflightCap());
@@ -3050,6 +3619,41 @@ void MtkWlan::markSerStage(MtkSerFirst::Stage stage) {
 }
 
 void MtkWlan::publishHotDiag() {
+    // Decimal, fixed schema v1, modulo 2^32. Old slots retain their own
+    // grant and firmware identity through a transition. No gate or MMIO.
+    for (unsigned i=0;i<MtkRxFlight::slots;i++) {
+        MtkRxFlight::Row row;
+        if (!rxFlight.ring[i].read(row) || row.words[0]==rxFlight.published[i]) continue;
+        char key[24], data[16+11*MtkRxFlight::Count];
+        snprintf(key,sizeof(key),"MtkRxFlight%u",i);
+        int used=snprintf(data,sizeof(data),"v1");
+        for(unsigned j=0;j<MtkRxFlight::Count;j++)
+            used+=snprintf(data+used,sizeof(data)-used," %u",row.words[j]);
+        if (setProperty(key,data)) rxFlight.published[i]=row.words[0];
+    }
+    // Separate v1 property; MtkRxFlight0..7 stays readable unchanged.
+    // 16+11*31=357 bytes; worst "v1"+31*(space+10 digits)+NUL=344 <= 357.
+    for (unsigned i=0;i<MtkRxFlight::slots;i++) {
+        MtkRxFlight::TxRow row;
+        if (!rxFlight.txRing[i].read(row) || row.words[0]==rxFlight.publishedTx[i]) continue;
+        char key[24], data[16+11*MtkRxFlight::TxCount];
+        snprintf(key,sizeof(key),"MtkTxFlight%u",i);
+        int used=snprintf(data,sizeof(data),"v1");
+        for(unsigned j=0;j<MtkRxFlight::TxCount;j++) {
+            if (used<0 || used>=(int)sizeof(data)) break;
+            used+=snprintf(data+used,sizeof(data)-used," %u",row.words[j]);
+        }
+        if (used<=0 || used>=(int)sizeof(data) || !setProperty(key,data)) continue;
+        // Consumers pair by serial and time, never by slot alone. Retry on
+        // partial publication. The old TX and RX formats stay independent.
+        static_assert(MtkRxFlight::StatusCount == 6, "TX status v1");
+        const auto *s=row.status;
+        snprintf(key,sizeof(key),"MtkTxStatusFlight%u",i);
+        used=snprintf(data,sizeof(data),"v1 %u %u %u %u %u %u %u %u",
+                      row.words[0],row.words[1],s[0],s[1],s[2],s[3],s[4],s[5]);
+        if (used>0 && used<(int)sizeof(data) && setProperty(key,data))
+            rxFlight.publishedTx[i]=row.words[0];
+    }
     for(unsigned i=0;i<MtkSerFault::Count;++i) {
         const auto &sample=serFault.samples[i];
         if ((serFault.published&(1u<<i)) || !MtkSerFault::ready(sample)) continue;
@@ -4168,6 +4772,36 @@ bool MtkWlan::lmacMibOwner(uint64_t now) const {
            joinParkGrant.active(now, joinRocTok, tgtCh, tgtBssid);
 }
 
+// Private 6 GHz diagnostic owner: settled EHT160 2SS SAE/PMF with station FCS
+// filtering, live band-1 grant and no competing MCU/MIB client. Never used by 5G.
+// Expensive checks (station FCS, radio ready) stay last; the service calls this
+// only on a high-TX window or while a diagnostic tail/query is active.
+bool MtkWlan::sixLmacDiagOwner(uint64_t now) const {
+    if (!(isMt7927 && devBand == 1 && tgtRfBand == MTK_RF_6G &&
+          joinParkGrant.rfBand == MTK_RF_6G && joinParkGrant.bss == 0))
+        return false;
+    if (!(ehtActive && he160Active && heActive && chBw == 3 && apNss == 2 &&
+          tgtRsn && wantSae && !wantOwe && ptkInstalled &&
+          (saeKeys.slot_mask & 0x0fu) && (saeKeys.slot_mask & 0x30u) &&
+          saeKeys.phase == MTK_SAE_KEYS_READY && !saeProgramming && !saeKeys.rekey &&
+          saeEpoch == att.epoch() && saeAttempt == att.attemptsStarted()))
+        return false;
+    if (!(ifEnabled && joinState == 5 && linkUp && portOpen &&
+          !fwDead && !reloadInProgress && !deauthPending && !disconnectPending &&
+          !switchPending && !scanRunning && !userScanPending &&
+          !scanCache.looking && !rxRescan.deferred && !sixScan.pending && !sixScan.active &&
+          !sixScan.menu.grant && !countryPending && !homeRenew.waiting() && !joinRocPending &&
+          !awdlRocHeld && !awdlRocGranted && !awdlPmAsleep && ticks >= awdlRadioUntil &&
+          rocHeld && joinParkGrant.active(now, joinRocTok, tgtCh, tgtBssid) &&
+          sixPowerVerified && !saeQuery.running && !saeQuery.respond &&
+          !sramWindow.active() && !csi.active() &&
+          homeNoise.step == MtkHomeNoise::idle && !homeNoise.drainCid && !bandIdle.pending &&
+          lmacMib.state != MtkLmacMib::WAIT))
+        return false;
+    // stationFcsFilterWanted checks scanWanted against the exact retained grant and scope.
+    return stationFcsFilterWanted() && sixRadioReady();
+}
+
 void MtkWlan::noteLmacReply(const uint8_t *p, uint32_t len, uint8_t source) {
     // Startup/reload also consume events off-gate. They never access the observation state.
     if (!workLoop || !workLoop->inGate() || reloadInProgress) return;
@@ -4187,6 +4821,17 @@ void MtkWlan::noteLmacReply(const uint8_t *p, uint32_t len, uint8_t source) {
             noteNoise(p,len,source);
             return;
         }
+    }
+    if (sixLmacDiag.mib.state == MtkLmacMib::WAIT &&
+        MtkLmacMib::payloadOrAck(p, len, rxObservationCapacity(source)) &&
+        p[37] == sixLmacDiag.mib.seq) {
+        const uint64_t now = ioNowMs();
+        const bool owned = sixLmacDiagOwner(now) &&
+            sixLmacDiag.mib.same(joinParkGrant.epoch, att.epoch(), att.attemptsStarted(), joinRocTok, tgtCh, tgtBssid);
+        sixLmacDiag.mib.observe(p, len, rxObservationCapacity(source), now, owned, rxData.released,
+                                __atomic_load_n(&peerIpWidth[2], __ATOMIC_RELAXED), source);
+        if (sixLmacDiag.mib.state == MtkLmacMib::SAMPLE) sixLmacDiag.resolveSeq();
+        return;
     }
     if (lmacMib.state != MtkLmacMib::WAIT) return;
     const uint64_t now = ioNowMs();
@@ -4230,12 +4875,167 @@ void MtkWlan::lmacPathSample(uint64_t now, bool owned) {
     setProperty("MtkLmacPath", s);
 }
 
+// 6 GHz-only, asynchronous, read-only LMAC MIB diagnostic. The arithmetic TX
+// detector runs every tick, but the expensive owner/auth check only runs on a
+// high-TX window or while a diagnostic tail/query is active. No FIFO/recovery/
+// noise/path consumer reads sixLmacDiag; MtkLmacMib is reused privately.
+void MtkWlan::sixLmacDiagService(uint64_t now) {
+    auto &d = sixLmacDiag;
+    if (!d.keyMatches(att.epoch(), att.attemptsStarted(), uint8_t(tgtRfBand), tgtCh, tgtBssid)) {
+        if (d.stopped) return; // permanent error/unresolved ban survives sessions
+        const bool abnormal = d.mib.state != MtkLmacMib::IDLE && d.mib.state != MtkLmacMib::SAMPLE;
+        if (d.visible) setProperty("MtkLmacRx6", "six6 unavailable session-reset");
+        d.resetSession(now, txPackets, att.epoch(), att.attemptsStarted(), uint8_t(tgtRfBand), tgtCh, tgtBssid);
+        setProperty("MtkLmacRx6State", abnormal ? "stopped unresolved-session" : "session-reset");
+        if (abnormal || d.stopped) return;
+    }
+    if (d.stopped) return;
+    uint32_t delta = 0;
+    const bool high = d.detectHigh(now, txPackets, delta);
+    const bool active = d.tailActive(now) || d.mib.state != MtkLmacMib::IDLE;
+    if (!high && !active) return; // low load / other band: no expensive owner check
+    const bool owner = sixLmacDiagOwner(now);
+    if (high && owner) d.commitHigh(now, delta);
+    if (d.timedOut(now)) d.mib.state = MtkLmacMib::TIMEOUT;
+    const bool sameGrant = d.mib.same(joinParkGrant.epoch, att.epoch(), att.attemptsStarted(), joinRocTok, tgtCh, tgtBssid);
+    if (d.mib.state == MtkLmacMib::WAIT && (!owner || !sameGrant)) {
+        char s[384];
+        const char *why = owner ? "grant-changed" : "owner-lost";
+        snprintf(s, sizeof(s),
+                 "six6 unavailable %s query %u epoch %u attempt %u lease %llu tok %u ch %u hwband 1 seq %u "
+                 "sent_ms %llu now_ms %llu fw_status %u",
+                 why, d.mib.serial, d.mib.epoch, d.mib.attempt, d.mib.lease, d.mib.token,
+                 d.mib.channel, d.mib.seq, d.mib.sent, now, d.mib.fwStatus);
+        setProperty("MtkLmacRx6", s);
+        d.ownerLost(); // in-flight: ban/keep unresolved quarantine
+        d.visible = false; d.mib.state = MtkLmacMib::IDLE;
+        snprintf(s, sizeof(s), "stopped %s sent %u", why, d.sent);
+        setProperty("MtkLmacRx6State", s);
+        return;
+    }
+    if (d.mib.state != MtkLmacMib::IDLE && d.mib.state != MtkLmacMib::WAIT) {
+        char s[640];
+        if (d.mib.state == MtkLmacMib::SAMPLE && owner && sameGrant) {
+            snprintf(s, sizeof(s),
+                     "six6 sample %u epoch %u attempt %u lease %llu tok %u peer %02x:%02x:%02x:%02x:%02x:%02x "
+                     "ch %u hwband 1 bss 0 seq %u sent_ms %llu seen_ms %llu "
+                     "raw_fcs_err %llu fifo_overflow %llu mpdu %llu vector_drop %llu pf_drop %llu "
+                     "bss0_data %llu mbss0_ok %llu mbss0_byte %llu event_ring %u host_main %llu host_peer_he80 %llu "
+                     "arm_tx_pkts %u high_delta %u high_ms %llu",
+                     d.mib.serial, d.mib.epoch, d.mib.attempt, d.mib.lease, d.mib.token,
+                     d.mib.peer[0], d.mib.peer[1], d.mib.peer[2], d.mib.peer[3], d.mib.peer[4], d.mib.peer[5],
+                     d.mib.channel, d.mib.seq, d.mib.sent, d.mib.received,
+                     d.mib.values[0], d.mib.values[1], d.mib.values[2], d.mib.values[3], d.mib.values[4],
+                     d.mib.values[5], d.mib.values[6], d.mib.values[7], d.mib.eventRing, d.mib.hostRing,
+                     d.mib.hostIp80, d.armTxPkts, d.highDelta, d.highMs);
+            setProperty("MtkLmacRx6", s);
+            d.resolveSeq();
+            snprintf(s, sizeof(s), "sampling sent %u until_ms %llu high_ms %llu", d.sent, d.untilMs, d.highMs);
+            setProperty("MtkLmacRx6State", s);
+            d.visible = true;
+            d.mib.state = MtkLmacMib::IDLE;
+        } else {
+            const char *why = d.mib.state == MtkLmacMib::SAMPLE ? "owner-changed" : d.mib.reason();
+            snprintf(s, sizeof(s),
+                     "six6 unavailable %s query %u epoch %u attempt %u lease %llu tok %u ch %u hwband 1 seq %u "
+                     "sent_ms %llu now_ms %llu fw_status %u",
+                     why, d.mib.serial, d.mib.epoch, d.mib.attempt, d.mib.lease, d.mib.token,
+                     d.mib.channel, d.mib.seq, d.mib.sent, now, d.mib.fwStatus);
+            setProperty("MtkLmacRx6", s);
+            d.visible = false;
+            d.stop();
+            d.mib.state = MtkLmacMib::IDLE;
+            snprintf(s, sizeof(s), "stopped %s sent %u", why, d.sent);
+            setProperty("MtkLmacRx6State", s);
+            return;
+        }
+    }
+    if (!owner) {
+        const bool had = d.visible || d.untilMs;
+        if (had) {
+            char s[384];
+            snprintf(s, sizeof(s),
+                     "six6 unavailable owner-lost query %u epoch %u attempt %u lease %llu tok %u ch %u hwband 1 "
+                     "seq %u sent_ms %llu now_ms %llu fw_status %u",
+                     d.mib.serial, d.mib.epoch, d.mib.attempt, d.mib.lease, d.mib.token,
+                     d.mib.channel, d.mib.seq, d.mib.sent, now, d.mib.fwStatus);
+            setProperty("MtkLmacRx6", s);
+            d.ownerLost(); // clean loss here (in-flight was handled above)
+            d.visible = false; d.mib.state = MtkLmacMib::IDLE;
+            snprintf(s, sizeof(s), "idle owner-lost sent %u", d.sent);
+            setProperty("MtkLmacRx6State", s);
+        } else {
+            d.untilMs = 0;
+        }
+        return;
+    }
+    if (d.stopped) return;
+    if (d.mib.state == MtkLmacMib::WAIT) return;
+    if (!d.tailActive(now)) return;
+    if (d.sent >= MtkSixLmacDiag::maxRequests) {
+        d.stop(); d.mib.state = MtkLmacMib::IDLE;
+        setProperty("MtkLmacRx6State", "stopped budget sent 160");
+        return;
+    }
+    if (!d.canRequest(now)) return;
+    // Pre-send revalidation: owner/key/grant, and no 5G/noise/bandIdle/blocking command in flight.
+    if (lmacMib.state == MtkLmacMib::WAIT || homeNoise.drainCid ||
+        homeNoise.step != MtkHomeNoise::idle || bandIdle.pending ||
+        cmdTrace.active || dispatchTrace.depth) {
+        d.nextMs = now + MtkSixLmacDiag::periodMs;
+        return;
+    }
+    if (!sixLmacDiagOwner(now) ||
+        !d.keyMatches(att.epoch(), att.attemptsStarted(), uint8_t(tgtRfBand), tgtCh, tgtBssid)) {
+        char s[384];
+        snprintf(s, sizeof(s),
+                 "six6 unavailable owner-lost query %u epoch %u attempt %u lease %llu tok %u ch %u hwband 1 "
+                 "seq %u sent_ms %llu now_ms %llu fw_status %u",
+                 d.mib.serial, d.mib.epoch, d.mib.attempt, d.mib.lease, d.mib.token,
+                 d.mib.channel, d.mib.seq, d.mib.sent, now, d.mib.fwStatus);
+        setProperty("MtkLmacRx6", s);
+        d.ownerLost(); d.visible = false; d.mib.state = MtkLmacMib::IDLE;
+        snprintf(s, sizeof(s), "idle owner-lost sent %u", d.sent);
+        setProperty("MtkLmacRx6State", s);
+        return;
+    }
+    if (!mmio || !txMcu.n || !txMcu.bufs.va || rawRead(txMcu.regs + 12) != txMcu.head) {
+        d.nextMs = now + MtkSixLmacDiag::periodMs;
+        setProperty("MtkLmacRx6State", "waiting-tx-ring");
+        return;
+    }
+    // Leave at least one free sequence for existing nextSeq consumers; do not take
+    // the last spare for this diagnostic.
+    unsigned reserved = 0;
+    for (uint8_t s = 1; s < 16; ++s)
+        if (sixCnm.reserved(s) || bandIdle.reservedSequence(s) || fwLogBase.reserved(s) ||
+            fwLogConfig.reserved(s) || sramWindow.reserved(s) || csi.reserved(s) || ipi.reserved(s))
+            ++reserved;
+    if (reserved >= 14) {
+        d.nextMs = now + MtkSixLmacDiag::periodMs;
+        setProperty("MtkLmacRx6State", "waiting-sequence");
+        return;
+    }
+    const uint8_t seq = nextSeq();
+    if (!seq) {
+        d.stop();
+        setProperty("MtkLmacRx6State", "stopped sequence-exhausted");
+        return;
+    }
+    uint8_t request[MtkLmacMib::packetBytes];
+    d.arm(now, seq, joinParkGrant.epoch, att.epoch(), att.attemptsStarted(), joinRocTok, tgtCh, tgtBssid, txPackets, request);
+    // txSend(false) returns 0 on successful asynchronous submission; non-zero fails.
+    if (txSend(txMcu, request, sizeof(request), false)) d.mib.state = MtkLmacMib::SUBMIT;
+    setProperty("MtkLmacRx6State", "armed");
+}
+
 void MtkWlan::lmacMibService() {
     // Run after all ordinary RX/EAPOL service, under the timer's work-loop gate.
     // No private ring polling, waits, retries or firmware-health changes.
     if (!workLoop || !workLoop->inGate() || reloadInProgress || dispatchTrace.depth || cmdTrace.active) return;
     auto &m = lmacMib;
     const uint64_t now = ioNowMs();
+    sixLmacDiagService(now);
     const bool owned = lmacMibOwner(now);
     lmacPathSample(now, owned);
     if (!owned) { m.fifoReading.ms = 0; m.fifoRise = 0; }
@@ -4287,7 +5087,8 @@ void MtkWlan::lmacMibService() {
     }
     uint8_t request[MtkLmacMib::packetBytes];
     uint8_t seq=nextSeq();
-    if (homeNoise.drainCid==MtkLmacMib::cid && seq==homeNoise.drainSeq) seq=nextSeq();
+    if (!seq) return; // all sequences reserved: fail closed, never send sequence 0
+    if (homeNoise.drainCid==MtkLmacMib::cid && seq==homeNoise.drainSeq) { seq=nextSeq(); if (!seq) return; }
     m.arm(now, seq, joinParkGrant.epoch, att.epoch(), att.attemptsStarted(), joinRocTok, tgtCh, tgtBssid, request);
     if (txSend(txMcu, request, sizeof(request), false)) m.state = MtkLmacMib::SUBMIT;
 }
@@ -4406,8 +5207,13 @@ void MtkWlan::noiseService() {
         n.next=now+(n.issued>=120 ? 60000 : N::intervalMs);
     }
     const unsigned slot=n.step==N::idle ? 0 : n.step==N::sendFirst ? 1 : n.step==N::sendSecond ? 2 : 3;
-    uint8_t sequence;
-    do { sequence=nextSeq(); } while (sequence==w.seq[0] || sequence==w.seq[1] || sequence==w.seq[2]);
+    uint8_t sequence = 0;
+    for (unsigned n = 0; n < 15; ++n) {
+        sequence = nextSeq();
+        if (!sequence || (sequence != w.seq[0] && sequence != w.seq[1] && sequence != w.seq[2])) break;
+        sequence = 0;
+    }
+    if (!sequence) return;
     w.seq[slot]=sequence; w.sent[slot]=now;
     int rc;
     if (slot==0 || slot==3) {
@@ -4515,8 +5321,13 @@ void MtkWlan::bandIdleService() {
     if (!atHome || !q.canSend(owner,now) || cmdTrace.active || dispatchTrace.depth ||
         lmacMib.state==MtkLmacMib::WAIT || homeNoise.step!=MtkHomeNoise::idle ||
         !mmio || !txMcu.n || !txMcu.bufs.va || rawRead(txMcu.regs+12)!=txMcu.head) return;
-    uint8_t seq;
-    do { seq=nextSeq(); } while (q.sequenceUsed(seq));
+    uint8_t seq = 0;
+    for (unsigned n = 0; n < 15; ++n) {
+        seq = nextSeq();
+        if (!seq || !q.sequenceUsed(seq)) break;
+        seq = 0;
+    }
+    if (!seq) return;
     uint8_t request[64];
     MtkBandIdleQuery::request(request,seq);
     q.arm(owner,now,seq);

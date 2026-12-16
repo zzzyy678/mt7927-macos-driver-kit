@@ -57,7 +57,23 @@ struct MtkLinkTx {
         if (group.failed && group.rawStatus == 1 && group.tries == 15) ++isolatedFailures;
     }
 
+    // Same peer and grouping as released(). Keep the first failing status
+    // until reauthorization. No packet content and no IORegistry work on RX.
+    struct SixFailure {
+        uint32_t ms = 0, groupsBefore = 0, failedBefore = 0, grant = 0;
+        uint8_t status = 0, tries = 0, flags = 0;
+    } sixFirst;
+    void observeSix(unsigned slot, const MtkLinkTxGroup &g, uint32_t ms,
+                    uint32_t grant, uint8_t flags) {
+        if (slot >= Slots || !eligible[slot] || !g.peer || !g.pending || !g.failed) return;
+        if (!sixFirst.status)
+            sixFirst = {ms, frames, failures, grant, g.rawStatus, g.tries, flags};
+        ++statuses[g.rawStatus & 3];
+        ++failedCount[g.tries & 15];
+        sentTries += g.tries;
+    }
     void authorize() {
+        sixFirst = {};
         for (bool &slot : eligible) slot = false;
         isolated = isolatedOffload = isolatedFailures = 0;
         frames = failures = sentTries = 0;

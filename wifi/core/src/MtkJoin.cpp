@@ -842,6 +842,7 @@ int MtkWlan::writeStaKey(bool pairwise, uint8_t keyId, uint8_t cipher, const uin
 }
 
 int MtkWlan::roc(bool acquire, bool renewHome, bool exactAck) {
+    if (tgtRfBand == MTK_RF_6G && band1FcsDrop) programRxFilters(false);
     // A subsequent acquire or abort supersedes the park that owned this timer.
     parkRelAtMs = 0;
     if (!acquire && !rocHeld) { scanBusy = false; }   // d165: ROC fully released; the sweep may run again

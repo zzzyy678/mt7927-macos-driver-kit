@@ -8,7 +8,7 @@
 
 | 组件 | 实测基准 UUID | RC1 UUID | 主线 UUID |
 | --- | --- | --- | --- |
-| `MtkWlan` | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `E345C692-069F-333A-94F7-4538CECA6268` | `D58FB252-23A7-3D4E-AAD7-ACFF75121091` |
+| `MtkWlan` | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `E345C692-069F-333A-94F7-4538CECA6268` | `2F44186C-9928-340C-BCE4-1D13B243E29B` |
 | `MtkWlanNative` | `D0128619-0C6C-3396-BCA7-A28A950C597F` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` |
 | `MtkBt` | `0732E279-B00F-3404-82FC-660DDDEA2D92` | `F759C336-BCDE-3086-8000-B2A76E106EBF` | `71A4B78D-13B6-3C54-8B10-9EE4A6C6FE30` |
 
@@ -23,12 +23,12 @@
 | RC1 / 主线 Native | `0c6ff9eec5c243d8f7394bff55b12657fd7e15b0b47099d906634b4ae0218176` |
 | 实测基准 MtkBt | `0a0e0e0c2063e9e2d855739805ad9af517353e565974eaf9d42318ce0dc07aa2` |
 | RC1 MtkBt | `8509a83739796b3a74cadc07e09003ab72d5ca0c6c9500f8f4abad6770d0a18b` |
-| 主线 Core | `7d8e3c76579345480722028bbbd35877be794f287ad8ce3feade8dd6bc055e64` |
+| 主线 Core | `3a0e41d65cfe66d0cb3a34505664941c0c1915ac356f84bf6aeefd53c4dc36e5` |
 | 主线 MtkBt | `ca2a305cfc017df13e2751f91103b44deebf0c3d93f6cb86dfcefd3285e70874` |
 
 </details>
 
-归档前曾逐字节复建原始实测构件。公开源码禁用了一项现场网关探针诊断，并移除了一项现场 AP 专用的 Native 扫描诊断。主线 Core `D58FB252` 已搭配现场 Native `D0128619` 完成 6 GHz 下行测试。公开版 Native 为 `656520E4`，三个公开组件均已构建并通过离线检查，仍待整套实机验证。 [12 月 15 日现场复验](FIELD-2026-12-15.md)
+归档前曾逐字节复建原始实测构件。公开源码禁用了一项现场网关探针诊断，并移除了一项现场 AP 专用的 Native 扫描诊断。Core `2F44186C` 搭配现场 Native `D0128619` 通过 macOS 6 GHz 停收验收。公开 Native `656520E4` 与该 Core 的组合仍待实机验证。 [验收报告](FIELD-2026-12-16.md)
 
 ## 已验证的构建环境
 

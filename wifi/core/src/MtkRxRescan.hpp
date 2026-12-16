@@ -46,7 +46,7 @@ struct MtkRxRescan {
         Sample previous{}, quietFrom{};
         uint64_t bulkAt = 0, lastRequestAt = 0;
         uint64_t expiredBurstAt = 0, lastDeliveryAt = 0;
-        uint64_t beaconCadenceAt = 0, witnessedBurstAt = 0, heavyBurstAt = 0;
+        uint64_t beaconCadenceAt = 0, witnessedBurstAt = 0, heavyBurstAt = 0, lastHeavyBurstAt = 0;
         uint64_t lastMcuAt = 0;
         bool sampled = false, quiet = false;
         bool expiredEligible = false, previousEligible = false, previousWitness = false;
@@ -109,7 +109,17 @@ struct MtkRxRescan {
                               uint32_t(sample.delivered - old.delivered) >= 64;
             if (bulk) bulkAt = sample.ms;
             const bool received = sample.peer != old.peer || sample.delivered != old.delivered;
-            if (received) lastDeliveryAt = sample.ms;
+            if (received) {
+                lastDeliveryAt = sample.ms;
+                // Retain the latch only for the short tail of the just-confirmed
+                // heavy burst (field: 1234259 -> 1234474; 781d: 1616557 -> 1616776).
+                // A receipt after the heavy window, or after the heavy witness was
+                // cleared, is a new activity episode and invalidates the latch.
+                if (heavyBurstAt == 0 || sample.ms > lastHeavyBurstAt + heavyBurstAgeMs) {
+                    lastHeavyBurstAt = 0;
+                    heavyBurstAt = 0;
+                }
+            }
             if (sample.mcu > old.mcu) lastMcuAt = sample.ms;
             const bool bidirectional = bulk && sample.peer >= old.peer && sample.peer - old.peer >= 64 &&
                                        sample.acked - old.acked >= 4u && sample.mcu > old.mcu;
@@ -117,7 +127,7 @@ struct MtkRxRescan {
             const uint64_t beaconUs = uint64_t(sample.beaconTu) * 1024;
             if (!mayWitness || !previousWitness || !sameRadio || !beaconUs || sample.beaconTu != old.beaconTu ||
                 !old.beaconMs || sample.beaconMs < old.beaconMs || sample.beaconMs > sample.ms) {
-                beaconCadenceAt = witnessedBurstAt = heavyBurstAt = 0;
+                beaconCadenceAt = witnessedBurstAt = heavyBurstAt = lastHeavyBurstAt = 0;
             } else {
                 // Require actual advancing home beacons before arming. A long
                 // gap in a cache entry alone cannot diagnose loss of the radio.
@@ -128,12 +138,16 @@ struct MtkRxRescan {
                     // Beacons which keep arriving on an idle link disarm the detector.
                     if (!received && sample.beaconMs > lastDeliveryAt &&
                         (sample.beaconMs - lastDeliveryAt) * 1000 > 2 * beaconUs)
-                        witnessedBurstAt = heavyBurstAt = 0;
+                        witnessedBurstAt = heavyBurstAt = lastHeavyBurstAt = 0;
                 }
                 if (bidirectional && beaconCadenceAt && sample.ms - beaconCadenceAt <= sampleGapMs) {
                     witnessedBurstAt = sample.ms;
                     if (sample.ms - old.ms <= 500 && sample.peer - old.peer >= 512 &&
-                        uint32_t(sample.delivered - old.delivered) >= 512) heavyBurstAt = sample.ms;
+                        uint32_t(sample.delivered - old.delivered) >= 512) {
+                        heavyBurstAt = sample.ms;
+                        // Latch the last confirmed heavy burst for one late MAIN freeze.
+                        lastHeavyBurstAt = sample.ms;
+                    }
                 }
             }
             previousEligible = mayStart;
@@ -154,6 +168,9 @@ struct MtkRxRescan {
                 sample.ms - lastDeliveryAt >= quietMs &&
                 (sample.ms - sample.beaconMs) * 1000 >= missedBeacons * beaconUs) {
                 usedEarlyThreshold = earlyLoss;
+                // Keep lastHeavyBurstAt: the caller may find no safe action this
+                // tick (ordinary BeaconLoss with no scan attempt); the earned
+                // latch must survive for a later bounded recovery / MAIN reload.
                 witnessedBurstAt = heavyBurstAt = expiredBurstAt = 0;
                 return busyLoss ? HeavyBeaconLoss : BeaconLoss;
             }

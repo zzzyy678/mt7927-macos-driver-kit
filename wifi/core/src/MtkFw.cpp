@@ -248,6 +248,7 @@ void MtkWlan::interruptHandler(OSObject *owner, void *, IOService *, int) {
     if (self->isMt7927 && (sta & INT7927_RX_DATA1)) __atomic_add_fetch(&self->irqRx5Count, 1u, __ATOMIC_RELAXED);
     self->irqStatusOr |= sta;
     self->rawWrite(WFDMA0_HOST_INT_STA, sta);
+    if (self->isMt7927 && (sta & 0xf000u)) self->rxFlight.interrupt(sta);
     // issue112 d46: the firmware signals through MT_MCU_CMD and waits to be answered. Linux answers it in the same
     // tasklet (mt792x_dma.c:48-57: read MT_MCU_CMD, write it back, and if WAKE_RX_PCIE re-arm the RX data interrupt).
     // We advertised WAKE_RX_PCIE at ring enable but never read the register, so a firmware that parks RX waiting for
@@ -295,9 +296,15 @@ void MtkWlan::setupInterrupt() {
 // ---------------------------------------------------------------- MCU messages
 
 uint8_t MtkWlan::nextSeq() {
-    uint8_t seq;
-    do { seq = ++mcuSeq & 0xf; } while (!seq || sixCnm.reserved(seq) || bandIdle.reservedSequence(seq) || fwLogBase.reserved(seq) || fwLogConfig.reserved(seq) || sramWindow.reserved(seq) || csi.reserved(seq) || ipi.reserved(seq));
-    return seq;
+    // mcuSeq also visits 0, so a full turn requires 16 steps.
+    for (unsigned n = 0; n < 16; ++n) {
+        const uint8_t seq = ++mcuSeq & 0xf;
+        if (seq && !sixLmacDiag.reserved(seq) && !sixCnm.reserved(seq) && !bandIdle.reservedSequence(seq) &&
+            !fwLogBase.reserved(seq) && !fwLogConfig.reserved(seq) && !sramWindow.reserved(seq) &&
+            !csi.reserved(seq) && !ipi.reserved(seq))
+            return seq;
+    }
+    return 0; // all 15 sequences reserved: fail closed, never spin
 }
 
 // mt7925_mcu_fill_message for a legacy (non-UNI) command, sent on TX ring 15, then the reply

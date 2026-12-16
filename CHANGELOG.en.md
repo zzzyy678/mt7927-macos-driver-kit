@@ -6,6 +6,8 @@ All notable repository-level changes are recorded here. Component versions are l
 
 ## Unreleased · main
 
+**2026-12-16 · macOS 6 GHz receive stall fixed and accepted.** Core `2F44186C` can use fresh traffic and beacon evidence to allow a single home-channel visit after the earlier recovery windows expire. Added timing replay and receive progress tests. [Acceptance report](docs/FIELD-2026-12-16.en.md)
+
 - Allow a renewal retry after 10 seconds if heavy traffic and beacon loss recur on the grant following a verified 6 GHz home visit. If RX stalls again after repeated renewal, the renewal budget is exhausted and MAIN calls for a reload, allow one passive visit confined to the current channel. Add timing, timeout and ownership tests. [D58FB252 results and limits](docs/FIELD-2026-12-15.en.md#d58fb252)
 
 - Recheck a second loss on the same 6 GHz grant after a verified return. Account for TID 0 offload and require matching failed TX groups on 2.4 GHz.
@@ -16,7 +18,7 @@ All notable repository-level changes are recorded here. Component versions are l
 - Request individual status for isolated 2.4 GHz HE20 unicast IP frames after transmission failures while a Block Ack request remains pending. Keep the retry count and firmware rate selection unchanged.
 - Cap 2.4 GHz width at the current HT operation. Track grouped TX_FREE reports separately from packet acknowledgments. Add host tests for scan ownership, grant changes and TX status. [Field results and gaps](docs/FIELD-2026-12-15.en.md)
 - A 2.4 GHz connection now issues at most one cancellation per supplemental 6 GHz survey, even if the firmware reply is delayed.
-- RX recovery requires two increments of both delivery counters after the matching scan completion. Packets received during the sweep cannot establish recovery. Hardware validation of receive stalls remains open.
+- RX recovery requires two increments of both delivery counters after the matching scan completion. Packets received during the sweep cannot establish recovery.
 - The standard Bluetooth loader shares a four-attempt reset limit across instances while the kext is loaded. Both pre-download resets and retries count.
 - Added `make package-kexts` to package the three bundles with their licenses and notices. [Build identities](docs/SOURCE-REPRODUCIBILITY.en.md)
 

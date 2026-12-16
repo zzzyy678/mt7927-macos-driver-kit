@@ -20,7 +20,7 @@ import tempfile
 src = Path(__file__).resolve().parents[1] / "src"
 source = (src / "MtkScan.cpp").read_text()
 start = source.index("bool MtkWlan::endQueuedSubsetForRecovery()")
-end = source.index("\nbool MtkWlan::twoHomeForSixGroup()", start)
+end = source.index("\nbool MtkWlan::namedQueueRecoverable(uint64_t now) const", start)
 fixture = r'''
 #include <cassert>
 #include "MtkScanCache.hpp"

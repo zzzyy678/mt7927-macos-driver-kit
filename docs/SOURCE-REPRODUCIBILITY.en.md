@@ -8,7 +8,7 @@ Use the UUIDs to distinguish the field reference, the [RC1 ZIP](https://github.c
 
 | Component | Field reference UUID | RC1 UUID | main UUID |
 | --- | --- | --- | --- |
-| `MtkWlan` | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `E345C692-069F-333A-94F7-4538CECA6268` | `D58FB252-23A7-3D4E-AAD7-ACFF75121091` |
+| `MtkWlan` | `098233C3-1FD3-389F-93D4-0BE5D8333E33` | `E345C692-069F-333A-94F7-4538CECA6268` | `2F44186C-9928-340C-BCE4-1D13B243E29B` |
 | `MtkWlanNative` | `D0128619-0C6C-3396-BCA7-A28A950C597F` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` | `656520E4-4C36-3874-8F98-6AC73F1E0CC3` |
 | `MtkBt` | `0732E279-B00F-3404-82FC-660DDDEA2D92` | `F759C336-BCDE-3086-8000-B2A76E106EBF` | `71A4B78D-13B6-3C54-8B10-9EE4A6C6FE30` |
 
@@ -23,12 +23,12 @@ Use the UUIDs to distinguish the field reference, the [RC1 ZIP](https://github.c
 | RC1 / main Native | `0c6ff9eec5c243d8f7394bff55b12657fd7e15b0b47099d906634b4ae0218176` |
 | Field MtkBt | `0a0e0e0c2063e9e2d855739805ad9af517353e565974eaf9d42318ce0dc07aa2` |
 | RC1 MtkBt | `8509a83739796b3a74cadc07e09003ab72d5ca0c6c9500f8f4abad6770d0a18b` |
-| main Core | `7d8e3c76579345480722028bbbd35877be794f287ad8ce3feade8dd6bc055e64` |
+| main Core | `3a0e41d65cfe66d0cb3a34505664941c0c1915ac356f84bf6aeefd53c4dc36e5` |
 | main MtkBt | `ca2a305cfc017df13e2751f91103b44deebf0c3d93f6cb86dfcefd3285e70874` |
 
 </details>
 
-The original field binaries were rebuilt byte for byte before publication. Public source disables a lab gateway diagnostic and removes a Native scan diagnostic tied to the lab AP. Mainline Core `D58FB252` ran the 6 GHz downlink tests with field Native `D0128619`. The public build uses Native `656520E4`. All three public components built and passed offline checks. Hardware validation of the complete set remains open. [December 15 field results](FIELD-2026-12-15.en.md)
+The original field binaries were rebuilt byte for byte before publication. Public source disables a lab gateway diagnostic and removes a Native scan diagnostic tied to the lab AP. Core `2F44186C` passed the macOS 6 GHz receive-stall tests with field Native `D0128619`. Public Native `656520E4` still needs hardware testing with this Core. [Acceptance report](FIELD-2026-12-16.en.md)
 
 ## Verified build environment
 

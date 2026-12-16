@@ -2004,6 +2004,78 @@ bool MtkWlan::endQueuedSubsetForRecovery() {
     return true;
 }
 
+// A never-started same-grant/scope named ticket on an associated 6 GHz
+// EHT160 2SS link holds scanWanted while waiting only for a quiet window. It must
+// not block #112 recovery. Strict: sole owner admitted without other waits,
+// same live grant/scope/owner (rxRescanOwnerBlock also covers park transitions,
+// lastConfirmed.epoch, joinRocPending/parkAwaitRx/parkRelAtMs and grant geometry),
+// never started and no partial/follow-up segment. Subsets, ordinary queued/user/
+// forced/cache/attached waiters, 2.4/5 GHz, started/yielded/recovery-probe tickets
+// and every other wait keep the old block.
+bool MtkWlan::namedQueueRecoverable(uint64_t now) const {
+    const auto &p = scanCache.partial;
+    if (!connectedSixScan() || !sixRadioReady() || !ehtActive || !he160Active || chBw != 3 || apNss != 2 ||
+        fwDead || reloadInProgress || scanRunning || scanCache.looking ||
+        sixScan.active || sixScan.pending || sixScan.menu.grant ||
+        rxRescan.deferred || homeRenew.waiting())
+        return false;
+    if (!scanWanted || userScanPending || scanCache.waiting || scanCache.cached ||
+        scanCache.attached || scanCache.loadDeferred ||
+        scanCache.forced != scanCache.forceAssigned)
+        return false;
+    if (!p.namedOwnsWanted)
+        return false;
+    if (rxRescanOwnerBlock(now) != nullptr)
+        return false;
+    if (joinParkGrant.lastConfirmed.token != joinRocTok)
+        return false;
+    if (!(joinParkGrant.active(now, joinRocTok, tgtCh, tgtBssid) &&
+          p.retainedGrant && p.retainedGrant == joinParkGrant.epoch && p.scope == scanScope()))
+        return false;
+    if (!(p.ticket && p.queued && p.named.count && p.queuedBehindScanAt &&
+          p.queuedBehindScanAt <= now && p.namedUntil && now < p.namedUntil &&
+          !p.queuedSubset && !p.result))
+        return false;
+    if (p.active || p.recoveryProbe || p.yieldedHome || p.cancelTried || p.scanCovered ||
+        p.sixCacheHit || p.idlePassive || p.waitingForFiveKeyTx ||
+        p.named.offset || p.namedSixVisited || p.sixSegment || p.returnAt || p.returnGrantUntil)
+        return false;
+    return true;
+}
+
+bool MtkWlan::recoveryQueueBlocked(uint64_t now) const {
+    return scanCache.partialQueueBlocksRecovery() && !namedQueueRecoverable(now);
+}
+
+// Called only at a recovery commit point, with that point's same time sample.
+// Rechecks with the passed sample; on any failure it does nothing and returns
+// false so the caller must abort before scanStart(true)/grant-epoch reuse. On
+// success the old ticket answers -1 immediately (id cleared, floor retained) and
+// can never be inherited by the recovery scan; publishes the cancellation and
+// clears scanWanted only for the sole named owner, so no extra full sweep starts.
+bool MtkWlan::endQueuedNamedForRecovery(uint64_t now) {
+    if (!namedQueueRecoverable(now)) return false;
+    auto &p = scanCache.partial;
+    const uint64_t ticket = p.ticket;
+    const uint64_t since = p.queuedBehindScanAt;
+    p.result = -1;
+    p.queued = false;
+    p.queuedBehindScanAt = 0;
+    p.ticket = 0;
+    p.named = MtkNamedScanPlan{};
+    p.namedUntil = 0;
+    p.namedOwnsWanted = false;
+    if (ticket > scanCache.cancelledNamedTicket) scanCache.cancelledNamedTicket = ticket;
+    char detail[160];
+    snprintf(detail, sizeof(detail), "ticket %llu state cancelled reason recovery wait_ms %llu",
+             (unsigned long long)ticket, (unsigned long long)(now >= since ? now - since : 0));
+    setProperty("MtkPartialScanQueue", detail);
+    if (!scanCache.waiting && !scanCache.cached && !scanCache.attached && !userScanPending &&
+        scanCache.forced == scanCache.forceAssigned && !scanCache.loadDeferred)
+        scanWanted = false;
+    return true;
+}
+
 bool MtkWlan::twoHomeForSixGroup() const {
     return tgtRfBand == MTK_RF_2G && isMt7927 && dbdcOn && canReadHomeBeacon() && ptkInstalled &&
            !rocHeld && !joinRocPending && !onFallback && !countryPending &&
@@ -2048,6 +2120,10 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
     if (!s || !set || !ticket || !s->workLoop || !s->workLoop->inGate()) return -1;
     auto &c = s->scanCache;
     const uint64_t now = s->ioNowMs();
+    // Admission-time short sample closes the race before the next 32-tick
+    // service: it only updates busyAt/hot so the existing namedWait/normal
+    // partial queue can defer the request; no ticket is rejected or dropped.
+    s->sampleScanBusy(now);
     const bool idle = !named && !queuedOnly && mode == MtkLegacyScanMode::Passive &&
                       s->idleForPassiveScan() && !c.looking && !s->userScanPending;
     const bool ownRf2 = s->tgtRfBand == MTK_RF_2G && !s->rocHeld;
@@ -2127,8 +2203,9 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
         }
     }
     if (boundedGroup) {
-        const uint64_t base = c.partial.ticket > c.subsetRejectTicket ?
+        uint64_t base = c.partial.ticket > c.subsetRejectTicket ?
                               c.partial.ticket : c.subsetRejectTicket;
+        if (c.cancelledNamedTicket > base) base = c.cancelledNamedTicket;
         const uint64_t subsetTicket = now > base ? now : base + 1;
         const bool livePartial = c.partial.active || c.partial.queued || c.partial.recoveryProbe;
         MtkPartialSubset::Blocker blocker = MtkPartialSubset::Blocker::Hard;
@@ -2168,6 +2245,7 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
         c.partial.sixCacheHit = false;
         c.partial.idlePassive = false;
         c.partial.recoveryProbe = false;
+        c.partial.namedOwnsWanted = false;
         c.partial.queuedSubset = true;
         c.partial.subsetSince = now;
         c.partial.subsetPublishedAt = 0;
@@ -2259,10 +2337,17 @@ int MtkWlan::submitSelected(void *core, const mtk_scan_channel_set *set, uint64_
     c.partial.yieldedHome = c.partial.scanCovered = c.partial.cancelTried = false;
     c.partial.sixCacheHit = false;
     c.partial.idlePassive = idle;
+    c.partial.namedOwnsWanted = false;
+    // Preserve all pre-existing waits, including a deferred ordinary scan.
+    const bool otherOwnerAtAdmit = s->scanWanted || s->scanRunning || c.looking || c.waiting ||
+                                   c.attached || c.cached || s->userScanPending ||
+                                   c.forced != c.forceAssigned;
     c.partial.queuedBehindScanAt = waitForHome ? now : 0;
     c.partial.waitingForFiveKeyTx = waitFiveKeyTx && waitForHome;
-    const uint64_t previousTicket = c.partial.ticket > c.subsetRejectTicket ?
-                                    c.partial.ticket : c.subsetRejectTicket;
+    c.partial.namedOwnsWanted = waitForHome && !!named && !otherOwnerAtAdmit && !c.loadDeferred;
+    uint64_t previousTicket = c.partial.ticket > c.subsetRejectTicket ?
+                              c.partial.ticket : c.subsetRejectTicket;
+    if (c.cancelledNamedTicket > previousTicket) previousTicket = c.cancelledNamedTicket;
     c.partial.ticket = now > previousTicket ? now : previousTicket + 1;
     ++c.native;
     *ticket = c.partial.ticket;
@@ -3018,9 +3103,30 @@ void MtkWlan::scanNotify(unsigned count, int status, uint32_t bssCount) {
     }
 }
 
+void MtkWlan::sampleScanBusy(uint64_t now) {
+    // Only an already-associated 6G EHT160 2SS link gets the 32-tick
+    // short-window busy sample. 2.4/5 GHz and every other mode keep the original
+    // 1 s sample(); the owner key invalidates the short baseline on association,
+    // band/channel/grant/scope/join-state changes.
+    const bool active = isMt7927 && tgtRfBand == MTK_RF_6G && joinState == 5 && linkUp && portOpen &&
+                        ifEnabled && ehtActive && he160Active && chBw == 3 && apNss == 2;
+    if (!active) { scanCache.resetFastSample(); return; }
+    uint64_t owner = 1469598103934665603ull;
+    auto mix = [&owner](uint64_t v) { owner ^= v; owner *= 1099511628211ull; };
+    const MtkScanScope sc = scanScope();
+    mix(att.epoch()); mix(att.attemptsStarted()); mix(tgtRfBand); mix(tgtCh);
+    mix(joinParkGrant.epoch); mix(unsigned(joinState));
+    mix(sc.link); mix(sc.domain); mix(sc.channel); mix(sc.band); mix(sc.dbdc);
+    scanCache.sampleFast(now, rxPackets + txPackets, owner, true);
+}
+
 void MtkWlan::scanCacheService() {
     // Real packet delivery/submission over wall time excludes beacons, keepalives and timer drift.
-    if ((ticks & 31u) == 0) scanCache.sample(ioNowMs(), rxPackets + txPackets);
+    if ((ticks & 31u) == 0) {
+        const uint64_t at = ioNowMs();
+        scanCache.sample(at, rxPackets + txPackets);
+        sampleScanBusy(at);
+    }
     if (!scanCache.cached) return;
     const uint64_t now = ioNowMs();
     if (now < scanCache.cacheDue) return;

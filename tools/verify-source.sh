@@ -67,7 +67,10 @@ printf 'Running field-baseline Wi-Fi regressions\n'
 for name in associated_beacon link_tx_counts named_scan_plan rx_watchdog_rescan \
     six_home_expiry_renew six_home_renew_geometry six_tx_amsdu_suppression \
     five_sae_home sae_freeze short_legacy_load five_passive_key rnr_revisit two_tx_group \
-    partial_subset_wait exact_group scan_load_gate six_su_feedback six_tx_status_interval two_home_survey tx_free_regression; do
+    partial_subset_wait exact_group scan_load_gate six_su_feedback six_tx_status_interval two_home_survey tx_free_regression \
+    late_mainhome_field late_main_replay observe_latch late3_loss_field late3_recovery_gate \
+    late3_field_supplement late4_submit_replay late6_repeated_recurrence \
+    late7_idle_renewal_recovery late8_idle_follow rx_flight; do
   clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \
     -Iwifi/core/src "wifi/core/tests/$name.cpp" -o "$TEST_DIR/$name"
   "$TEST_DIR/$name"

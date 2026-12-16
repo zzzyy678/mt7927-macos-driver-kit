@@ -21,13 +21,24 @@ import tempfile
 
 src = Path(__file__).resolve().parents[1] / "src"
 source = (src / "MtkScan.cpp").read_text()
-start = source.index("void MtkWlan::scanCacheService()")
+start = source.index("void MtkWlan::sampleScanBusy(")
 end = source.index("\nbool MtkWlan::connectedSixScan()", start)
 fixture = r'''
 #include <cassert>
 #include "MtkScanCache.hpp"
 
 struct MtkWlan {
+    static constexpr uint8_t MTK_RF_6G = 3;
+    uint8_t tgtRfBand = MTK_RF_6G, tgtCh = 97, chBw = 3, apNss = 2;
+    bool isMt7927 = true, linkUp = true, portOpen = true, ifEnabled = true;
+    bool ehtActive = true, he160Active = true;
+    int joinState = 5;
+    struct {
+        uint32_t epoch() const { return 0; }
+        uint32_t attemptsStarted() const { return 2; }
+    } att;
+    struct { uint64_t epoch = 62; } joinParkGrant;
+    void sampleScanBusy(uint64_t);
     void scanCacheService();
     MtkScanCache scanCache{};
     MtkScanScope scope{1, 2, 97, 3, true};
@@ -60,6 +71,22 @@ struct MtkWlan {
 #include "production.inc"
 
 int main() {
+    // Warm the production one-second sampler, then replay the measured
+    // 6 GHz onset. A 3-packet interval alone must not hold a scan.
+    {
+        MtkWlan core;
+        core.clock = 160384; core.txPackets = 304; core.rxPackets = 972;
+        core.scanCacheService();
+        core.clock += 1; core.txPackets += 3; core.sampleScanBusy(core.clock);
+        assert(!core.scanCache.hot(core.clock));
+        core.clock = 160489; core.ticks = 96; core.txPackets = 3336; core.rxPackets = 1432;
+        core.scanCacheService();
+        assert(core.scanCache.sampledAt == 160384);
+        assert(core.scanCache.hot(160789) && !core.scanCache.hot(162989));
+        core.joinParkGrant.epoch = 63; core.txPackets += 2000;
+        core.sampleScanBusy(160789);
+        assert(core.scanCache.busyAt == 160489);
+    }
     // 1) Only the not-yet-started subset holds scanWanted: deliver the cache
     //    hit and keep the subset queued.
     {

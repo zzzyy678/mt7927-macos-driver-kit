@@ -96,6 +96,9 @@ struct MtkScanCache {
         bool queued = false, active = false, requireCoverage = false;
         bool yieldedHome = false, scanCovered = false, cancelTried = false, recoveryProbe = false;
         bool sixCacheHit = false, waitingForFiveKeyTx = false, idlePassive = false;
+        // True only when this named queue was admitted as the sole scan
+        // owner (no prior scanWanted/user/waiting/attached/cached/forced/loadDeferred).
+        bool namedOwnsWanted = false;
         // A 2.4 GHz-only passive subset queued while the 6 GHz home is busy.
         // Reuses queued/queuedBehindScanAt/ticket/scope; the bound and its
         // terminal are MtkPartialSubset::wait(). subsetPublishedAt throttles
@@ -128,6 +131,9 @@ struct MtkScanCache {
     // slot stores just that ticket and answers -1 on the first poll, so a live
     // partial transaction is never clobbered. Zero means no pending reject.
     uint64_t subsetRejectTicket = 0;
+    // Floor for ticket allocation after a queued named ticket was cancelled for
+    // recovery; the old id must answer -1 and never collide with a new ticket.
+    uint64_t cancelledNamedTicket = 0;
     // Successful RF5 poll and copying its results occur on a single Core
     // gate turn. Only a later turn can reuse the completed slot.
     uint64_t fiveReadTicket = 0;
@@ -162,6 +168,31 @@ struct MtkScanCache {
         sampleTwoHome = true;
         previousPackets = packets;
         sampledAt = now;
+    }
+    // First-second busy detector for an already-associated 6G EHT160 2SS
+    // link. The original 1 s sample() and busyMs=2500 stay untouched; this
+    // lightweight sampler runs on the existing 32-tick service cadence and at
+    // request admission. It only advances the same busyAt/hot() signal so the
+    // normal namedWait/partial queue defers a real off-channel scan. It does not
+    // reject, drop, stop or expand any scan, domain or recovery path.
+    static constexpr uint64_t fastMaxGapMs = 1000;
+    // Require a full burst even if admission occurs one tick after sampling.
+    static constexpr uint32_t fastMinPackets = 64, fastMinPerSec = 2000;
+    uint64_t fastAt = 0, fastOwner = 0;
+    uint32_t fastPackets = 0;
+    void resetFastSample() { fastAt = 0; fastPackets = 0; fastOwner = 0; }
+    void sampleFast(uint64_t now, uint32_t packets, uint64_t owner, bool active) {
+        if (!active) { resetFastSample(); return; }
+        if (!fastAt || owner != fastOwner || packets < fastPackets || now < fastAt) {
+            fastAt = now; fastPackets = packets; fastOwner = owner; return;
+        }
+        if (now == fastAt) return;
+        const uint64_t dt = now - fastAt;
+        const uint32_t delta = packets - fastPackets;
+        if (dt > fastMaxGapMs) { fastAt = now; fastPackets = packets; return; }
+        fastAt = now; fastPackets = packets;
+        if (delta >= fastMinPackets && uint64_t(delta) * 1000u >= uint64_t(fastMinPerSec) * dt)
+            busyAt = now;
     }
     bool hot(uint64_t now) const { return busyAt && now - busyAt < busyMs; }
     // A full off-channel sweep interrupts a live data path even when the firmware

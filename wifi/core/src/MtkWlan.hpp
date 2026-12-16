@@ -64,6 +64,7 @@
 #include "MtkGatewayFreeReport.hpp"
 #include "MtkUniReply.hpp"
 #include "MtkLmacMib.hpp"
+#include "MtkSixLmacDiag.hpp"
 #include "MtkSaeHome.hpp"
 #include "MtkHomeNoise.hpp"
 #include "MtkFwLog.hpp"
@@ -95,6 +96,7 @@
 #include "MtkBaNotice.hpp"
 #include "MtkBaNoticeDispatch.hpp"
 #include "MtkHotDiag.h"
+#include "MtkRxFlight.hpp"
 
 // One WFDMA ring (mt76_queue): descriptors plus one fixed buffer per slot
 struct MtkRing {
@@ -278,6 +280,9 @@ private:
     // normal failure before the recovery reuses the partial slot or the home
     // grant epoch changes. Returns true when a subset ticket was ended.
     bool endQueuedSubsetForRecovery();
+    bool namedQueueRecoverable(uint64_t now) const;
+    bool recoveryQueueBlocked(uint64_t now) const;
+    bool endQueuedNamedForRecovery(uint64_t now);
     bool idleForPassiveScan() const;
     bool fiveHomeForPartialScan(bool allowRecentKeyTx = false) const;
     bool retainFiveForPartialScan(uint64_t now) const;
@@ -411,6 +416,7 @@ private:
     unsigned physicalReceipt = 0;
     bool canReuseScan(uint64_t now, bool repeatedWildcard = false) const;
     void scanCacheService();
+    void sampleScanBusy(uint64_t now);
     void scanNotify(unsigned count, int status, uint32_t bssCount);
     int coreJoin(const mtk_join_params *p, bool commitSixMenu = false);
     mtk_join_params pendingSixMenu{}; // Only explicit SAE SSID/BSSID. No password or PMK.
@@ -608,7 +614,8 @@ private:
     bool earlyParkStillOurs() const;
     bool parkReceiveResumed(bool firstGrant);
     bool servicePeerRxWatch(uint64_t now, bool eligible);
-    bool serviceHeldHome(MtkHomeRenew::Demand demand = MtkHomeRenew::Main);
+    bool serviceHeldHome(MtkHomeRenew::Demand demand = MtkHomeRenew::Main,
+                         bool idlePlan = false, bool idleFollow = false);
     bool serviceHomeGrantExpiry(uint64_t now);
     void publishStall();
     void awdlPmTestService();
@@ -620,7 +627,10 @@ private:
     void lmacMibService();
     void lmacPathSample(uint64_t now, bool owned);
     void noteLmacReply(const uint8_t *p, uint32_t len, uint8_t source);
+    bool sixLmacDiagOwner(uint64_t now) const;
+    void sixLmacDiagService(uint64_t now);
     MtkLmacMib lmacMib;
+    MtkSixLmacDiag sixLmacDiag;
     MtkSaeHome::Pending fivePending;
     // Both triggers share one private primary visit per association.
     uint32_t fiveRxAttempt = 0;
@@ -920,6 +930,7 @@ private:
     MtkEhtObserve ehtObs;
     volatile uint32_t tickStageRaw = 0;
     volatile uint32_t reloadStageRaw = 0;      // d254: raw tick-phase marker (no IORegistry, read by the watchdog thread)
+    MtkRxFlight rxFlight{};
     MtkHotDiag hotDiag; // atomic transport; no resets on reload, matching the source diagnostics
     thread_call_t tickWatchCall = nullptr;
     thread_call_t reloadCall = nullptr;     // d265: the chip bring-down/up runs off the gate
@@ -1024,6 +1035,11 @@ private:
     MtkRxRescan::EchoWatch rxEchoWatch;
     uint32_t rxEchoRequests = 0;
     uint64_t rxHomeBeaconMs = 0, rxBeaconLossMs = 0, rxBeaconLossTiming = 0;
+    // Off-gate loss-recovery decision diagnostics (atomics; published by publishW6).
+    uint64_t rxLossRecoveryMeta = 0, rxLossRecoveryBits = 0;
+    // Last actual recovery action (requested/committed/failed); never overwritten by no-action ticks.
+    uint64_t rxLastActionMeta = 0, rxLastActionBits = 0;
+    uint32_t rxLastActionFailures = 0;
     MtkAssociatedBeacon associatedBeacon;
     const char *rxRescanBlock = nullptr;
     bool stallFreezeRx = false;                // debug (kMtkUcStallTest): ignore the Rx ring so the supervisor trips
