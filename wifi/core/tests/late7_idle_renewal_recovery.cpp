@@ -1046,7 +1046,7 @@ static void idleGuards() {
         assert(!h.allowBeaconSubmit(o, now, visit, stale, true, true));
     }
     for (auto field : {&EW::beaconCadenceAt, &EW::lastHeavyBurstAt, &EW::lastDeliveryAt}) {
-        for (uint64_t stamp : {0ULL, kIdleFinish, now + 1}) {
+        for (uint64_t stamp : std::initializer_list<uint64_t>{0, kIdleFinish, now + 1}) {
             auto stale = flow;
             stale.*field = stamp;
             assert(!h.allowBeaconSubmit(o, now, visit, stale, true, true));
