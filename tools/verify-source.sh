@@ -71,9 +71,21 @@ for name in associated_beacon link_tx_counts named_scan_plan rx_watchdog_rescan 
     late_mainhome_field late_main_replay observe_latch late3_loss_field late3_recovery_gate \
     late3_field_supplement late4_submit_replay late6_repeated_recurrence \
     late7_idle_renewal_recovery late8_idle_follow rx_flight; do
-  clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \
-    -Iwifi/core/src "wifi/core/tests/$name.cpp" -o "$TEST_DIR/$name"
-  "$TEST_DIR/$name"
+  if ! clang++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+      -Iwifi/core/src "wifi/core/tests/$name.cpp" -o "$TEST_DIR/$name" 2>"$TEST_DIR/build.log"; then
+    cat "$TEST_DIR/build.log" >&2
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      diagnostic=$(grep -m1 'error:' "$TEST_DIR/build.log" || head -n1 "$TEST_DIR/build.log")
+      printf '::error file=wifi/core/tests/%s.cpp::%s\n' "$name" "${diagnostic//%/%25}"
+    fi
+    exit 1
+  fi
+  if ! "$TEST_DIR/$name"; then
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      printf '::error file=wifi/core/tests/%s.cpp::Regression failed in %s\n' "$name" "$name"
+    fi
+    exit 1
+  fi
 done
 for name in assoc_comeback rnr_source_observation rf5_key_wait_ticket_result \
     subset_poll_boundary subset_recovery_gate_mock scan_cache_subset_mock rx_relapse_gate; do
