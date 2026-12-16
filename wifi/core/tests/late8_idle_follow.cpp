@@ -134,7 +134,7 @@ static void replay(const Home &h, const Visit &v, bool blockHeavy) {
     const Owner o = own(90);
     auto a = burst();
     assert(a.w.lastHeavyBurstAt == heavy && a.w.witnessedBurstAt == delivery);
-    for (uint64_t now : {loss, 1402002ULL, ordinary, 1404265ULL, 1404912ULL}) {
+    for (uint64_t now : std::initializer_list<uint64_t>{loss, 1402002, ordinary, 1404265, 1404912}) {
         const bool isHeavy = now - heavy <= Watch::heavyBurstAgeMs;
         const char *why = nullptr;
         assert(!h.canRepeatAfterHeavyBeaconLoss(o, now, &v, delivery, heavy, &why));
@@ -278,7 +278,7 @@ static void guards(const Home &h, const Visit &v) {
     }
     assert(allowed(h, v, burst(512).w));
     for (auto member : {&Watch::beaconCadenceAt, &Watch::lastHeavyBurstAt, &Watch::lastDeliveryAt}) {
-        for (uint64_t stamp : {0ULL, restored - 1, loss + 1}) {
+        for (uint64_t stamp : std::initializer_list<uint64_t>{0, restored - 1, loss + 1}) {
             auto bad = flow;
             bad.*member = stamp;
             assert(!allowed(h, v, bad));
